@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '@/store/useAppStore';
+import { supabase } from '@/lib/supabase';
 import ChatList from './ChatList';
 import ChatWindow from './ChatWindow';
-import { WaslChatsPresenceBar, type ChatThreadItem } from '../WaslChatsPresenceBar';
 
 interface OpenChatEventDetail {
   userId?: string;
@@ -10,10 +10,29 @@ interface OpenChatEventDetail {
   avatar?: string;
 }
 
+interface ActiveFriendPresence {
+  id: string;
+  name: string;
+  avatar?: string;
+}
+
+function isSafeAvatarUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('/')
+  );
+}
+
 export default function ChatsTab() {
   const store = useAppStore() as any;
   const { openConversation } = store;
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
+  const [activeUsers, setActiveUsers] = useState<ActiveFriendPresence[]>([]);
 
   const handleBack = () => setMobileView('list');
 
@@ -41,51 +60,6 @@ export default function ChatsTab() {
     };
   }, [openConversation]);
 
-  const rawConversations: any[] = Array.isArray(store?.conversations)
-    ? store.conversations
-    : Array.isArray(store?.chats)
-      ? store.chats
-      : [];
-
-  const mappedChatsForBar: ChatThreadItem[] = rawConversations.map((conv: any, idx: number) => {
-    const peerId = conv?.peerId ?? conv?.userId ?? conv?.peer_id ?? conv?.id;
-    const peerName =
-      conv?.peerName ?? conv?.userName ?? conv?.name ?? conv?.full_name ?? 'مستخدم وِصل';
-    const peerAvatar = conv?.peerAvatar ?? conv?.avatar ?? conv?.avatar_url;
-    const lastMessage =
-      typeof conv?.lastMessage === 'string'
-        ? conv.lastMessage
-        : typeof conv?.last_message === 'string'
-          ? conv.last_message
-          : undefined;
-
-    return {
-      id: String(conv?.id ?? peerId ?? `conv-${idx}`),
-      peerId: peerId ? String(peerId) : undefined,
-      peerName: String(peerName),
-      peerAvatar: typeof peerAvatar === 'string' ? peerAvatar : undefined,
-      lastMessage,
-      isLastMessageFromMe: Boolean(conv?.isLastMessageFromMe ?? conv?.is_from_me),
-      isReadByPeer: Boolean(conv?.isReadByPeer ?? conv?.is_read),
-      isDelivered: conv?.isDelivered !== false,
-      lastSeen: conv?.lastSeen ?? conv?.last_seen ?? null,
-    };
-  });
-
-  const handleSelectPresenceChat = (chat: ChatThreadItem) => {
-    const targetId = chat.peerId || chat.id;
-    if (!targetId) return;
-    try {
-      openConversation(targetId, {
-        userName: chat.peerName,
-        avatar: chat.peerAvatar,
-      });
-    } catch {
-      openConversation(targetId);
-    }
-    setMobileView('chat');
-  };
-
   const currentUserId: string | null =
     store?.currentUser?.id ?? store?.user?.id ?? null;
   const currentUserName: string =
@@ -98,20 +72,128 @@ export default function ChatsTab() {
     store?.currentUser?.avatar_url ??
     store?.user?.avatar;
 
+  useEffect(() => {
+    let cancelled = false;
+    const fiveMinutesAgoIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+    const loadActive = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('id, full_name, avatar_url, last_seen')
+          .gte('last_seen', fiveMinutesAgoIso)
+          .order('last_seen', { ascending: false })
+          .limit(20);
+
+        if (!cancelled && !error && Array.isArray(data)) {
+          const list: ActiveFriendPresence[] = data
+            .filter((row: any) => row?.id && row.id !== currentUserId)
+            .map((row: any) => ({
+              id: String(row.id),
+              name:
+                typeof row.full_name === 'string' && row.full_name.trim()
+                  ? row.full_name.trim()
+                  : 'مستخدم وِصل',
+              avatar: isSafeAvatarUrl(row.avatar_url) ? String(row.avatar_url).trim() : undefined,
+            }));
+          setActiveUsers(list);
+        }
+      } catch {
+        // تجاهل الخطأ لو العمود غير موجود بعد
+      }
+    };
+
+    void loadActive();
+    const interval = window.setInterval(() => void loadActive(), 45000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [currentUserId]);
+
+  const storeConversations: any[] = Array.isArray(store?.conversations)
+    ? store.conversations
+    : [];
+
+  const onlineFromStore: ActiveFriendPresence[] = storeConversations
+    .filter((c: any) => c?.user?.isOnline)
+    .map((c: any, i: number) => ({
+      id: String(c?.user?.id ?? c?.id ?? `online-${i}`),
+      name: String(c?.user?.name || 'صديق وِصل'),
+      avatar: isSafeAvatarUrl(c?.user?.avatar) ? String(c.user.avatar) : undefined,
+    }));
+
+  const barUsers: ActiveFriendPresence[] =
+    activeUsers.length > 0 ? activeUsers : onlineFromStore;
+
   return (
-    <div className="mx-auto flex h-[calc(100vh-8rem)] max-w-6xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
+    <div
+      dir="rtl"
+      className="mx-auto flex h-[calc(100vh-8rem)] max-w-6xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70"
+    >
       <div
         className={`w-full md:w-auto md:flex md:flex-col overflow-y-auto ${
           mobileView === 'list' ? 'flex flex-col' : 'hidden'
         }`}
       >
-        <WaslChatsPresenceBar
-          currentUserId={currentUserId}
-          currentUserName={currentUserName}
-          currentUserAvatar={currentUserAvatar}
-          chats={mappedChatsForBar}
-          onSelectChat={handleSelectPresenceChat}
-        />
+        <div className="flex items-start gap-3.5 overflow-x-auto px-4 py-3 border-b border-slate-800 bg-[#0A0F1C]">
+          <div className="flex flex-col items-center gap-1.5 shrink-0 w-16">
+            <div className="relative">
+              {isSafeAvatarUrl(currentUserAvatar) ? (
+                <img
+                  src={currentUserAvatar}
+                  alt={currentUserName}
+                  loading="lazy"
+                  decoding="async"
+                  className="h-14 w-14 rounded-full object-cover border border-white/15"
+                />
+              ) : (
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-slate-800 border border-white/15 text-base font-black text-cyan-300">
+                  {(currentUserName || 'أ').slice(0, 1)}
+                </div>
+              )}
+              <span
+                title="نشط الآن"
+                className="absolute bottom-0.5 left-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-[#0A0F1C]"
+              />
+            </div>
+            <span className="text-[11px] font-bold text-slate-200 truncate w-full text-center">
+              أنت
+            </span>
+          </div>
+
+          {barUsers.map((person) => (
+            <button
+              key={person.id}
+              type="button"
+              onClick={() => handleOpen(person.id)}
+              className="flex flex-col items-center gap-1.5 shrink-0 w-16 text-center"
+            >
+              <div className="relative">
+                {person.avatar ? (
+                  <img
+                    src={person.avatar}
+                    alt={person.name}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-14 w-14 rounded-full object-cover border border-white/15"
+                  />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-cyan-600/30 to-purple-600/30 border border-white/15 text-base font-black text-cyan-200">
+                    {person.name.slice(0, 1)}
+                  </div>
+                )}
+                <span
+                  title="نشط الآن"
+                  className="absolute bottom-0.5 left-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-[#0A0F1C]"
+                />
+              </div>
+              <span className="text-[11px] font-bold text-slate-200 truncate w-full text-center">
+                {person.name}
+              </span>
+            </button>
+          ))}
+        </div>
 
         <div className="flex-1">
           <ChatList className="md:border-e" onOpen={handleOpen} />
