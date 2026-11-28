@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Send } from 'lucide-react';
+import { ArrowRight, Check, CheckCheck, Send } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
 import {
@@ -20,7 +20,7 @@ export default function ChatWindow({
   onBack,
   currentUserId: externalUserId,
 }: ChatWindowProps) {
-  const { conversations, activeConversationId } = useAppStore();
+  const { conversations, activeConversationId, sendMessage, profile } = useAppStore();
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -36,9 +36,9 @@ export default function ChatWindow({
   const peerAvatar = activeConv?.user?.avatar ?? '';
   const peerOnline = Boolean(activeConv?.user?.isOnline);
 
-  const [myUserId, setMyUserId] = useState<string | null>(externalUserId ?? null);
+  const [myUserId, setMyUserId] = useState<string | null>(externalUserId ?? profile?.id ?? null);
   const [messages, setMessages] = useState<PersistentMessage[]>(() => {
-    const uid = externalUserId ?? null;
+    const uid = externalUserId ?? profile?.id ?? null;
     return uid && peerId ? readCachedMessages(uid, peerId) : [];
   });
   const [inputText, setInputText] = useState('');
@@ -50,6 +50,9 @@ export default function ChatWindow({
       setMyUserId(externalUserId);
       return;
     }
+    if (profile?.id && !myUserId) {
+      setMyUserId(profile.id);
+    }
     let active = true;
     void getCurrentAuthUserId().then((id) => {
       if (active && id) setMyUserId(id);
@@ -57,20 +60,48 @@ export default function ChatWindow({
     return () => {
       active = false;
     };
-  }, [externalUserId]);
+  }, [externalUserId, profile?.id, myUserId]);
 
   useEffect(() => {
-    if (!myUserId || !peerId) {
+    if (!activeConv) {
       setMessages([]);
       return;
     }
 
+    const storeMsgs: PersistentMessage[] = Array.isArray(activeConv.messages)
+      ? activeConv.messages.map((m: any) => ({
+          id: String(m.id),
+          sender_id: m.senderId === 'me' ? (myUserId || 'me') : String(m.senderId || peerId),
+          receiver_id: m.senderId === 'me' ? peerId : (myUserId || 'me'),
+          body: String(m.text ?? m.body ?? ''),
+          created_at:
+            typeof m.createdAt === 'string' && m.createdAt.includes('T')
+              ? m.createdAt
+              : new Date().toISOString(),
+          is_read: Boolean(m.isRead ?? m.is_read),
+        }))
+      : [];
+
+    if (!myUserId || !peerId) {
+      setMessages(storeMsgs);
+      return;
+    }
+
     const cached = readCachedMessages(myUserId, peerId);
-    setMessages(cached);
+    const mergedInitial = [...storeMsgs];
+    for (const item of cached) {
+      if (!mergedInitial.some((x) => x.id === item.id || x.body === item.body)) {
+        mergedInitial.push(item);
+      }
+    }
+    setMessages(mergedInitial);
 
     let active = true;
     void fetchConversationMessages(myUserId, peerId).then((list) => {
-      if (active) setMessages(list);
+      if (!active) return;
+      if (Array.isArray(list) && list.length > 0) {
+        setMessages(list);
+      }
     });
 
     const unsubscribe = subscribeToConversationMessages(myUserId, peerId, (incoming) => {
@@ -82,7 +113,7 @@ export default function ChatWindow({
       active = false;
       unsubscribe();
     };
-  }, [myUserId, peerId]);
+  }, [activeConv, myUserId, peerId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -105,7 +136,7 @@ export default function ChatWindow({
     const trimmed = inputText.trim();
     if (!trimmed || !peerId) return;
 
-    const senderId = myUserId || '';
+    const senderId = myUserId || 'me';
     const tempId = `temp-${Date.now()}`;
     const optimisticMsg: PersistentMessage = {
       id: tempId,
@@ -118,6 +149,9 @@ export default function ChatWindow({
     setNotice('');
     setInputText('');
     setMessages((prev) => [...prev, optimisticMsg]);
+
+    // تحديث الـ store حتى تظهر الرسالة فوراً في ChatList بدل «ابدأ المحادثة الآن»
+    sendMessage(activeConv.id, trimmed);
 
     void (async () => {
       const res = await sendPersistentMessage({
@@ -157,10 +191,12 @@ export default function ChatWindow({
               <ArrowRight size={18} />
             </button>
           )}
-          <Avatar src={peerAvatar} online={peerOnline} />
+          <Avatar src={peerAvatar} name={peerName} online={peerOnline} />
           <div className="min-w-0">
             <p className="truncate text-xs font-black text-white">{peerName}</p>
-            <p className="text-[10px] text-cyan-400">محفوظ في السحابة</p>
+            <p className="text-[10px] text-cyan-400">
+              {peerOnline ? 'نشط الآن' : 'محفوظ في السحابة'}
+            </p>
           </div>
         </div>
       </div>
@@ -177,8 +213,9 @@ export default function ChatWindow({
             لا توجد رسائل بعد مع {peerName}. ابدأ المحادثة الآن.
           </p>
         ) : (
-          messages.map((msg) => {
-            const isMine = msg.sender_id === myUserId;
+          messages.map((msg: any) => {
+            const isMine = msg.sender_id === myUserId || msg.sender_id === 'me';
+            const isRead = Boolean(msg.is_read ?? msg.isRead);
             return (
               <div
                 key={msg.id}
@@ -189,14 +226,22 @@ export default function ChatWindow({
                 }`}
               >
                 <span className="whitespace-pre-line leading-relaxed">{msg.body}</span>
-                <span className="mt-1 text-[9px] opacity-75">
-                  {msg.created_at
-                    ? new Date(msg.created_at).toLocaleTimeString('ar', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : ''}
-                </span>
+                <div className="mt-1 flex items-center justify-end gap-1 text-[9px] opacity-80">
+                  <span>
+                    {msg.created_at
+                      ? new Date(msg.created_at).toLocaleTimeString('ar', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : ''}
+                  </span>
+                  {isMine &&
+                    (isRead ? (
+                      <CheckCheck size={12} className="text-sky-200" />
+                    ) : (
+                      <Check size={12} className="text-white/80" />
+                    ))}
+                </div>
               </div>
             );
           })
