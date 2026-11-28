@@ -157,6 +157,7 @@ interface FeedPostItem {
   content: string;
   imageUrl?: string;
   createdAt: string;
+  createdAtTs: number;
   likesCount: number;
   sharesCount: number;
   likedByMe: boolean;
@@ -193,10 +194,17 @@ const FEED_CACHE_TTL_MS = 20_000;
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😍', '😢', '👏', '🔥', '🙌'];
 
-function formatRelativeTime(iso?: string): string {
-  if (!iso) return 'الآن';
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts)) return 'الآن';
+function parseTimestamp(iso?: unknown): number {
+  if (typeof iso === 'number' && Number.isFinite(iso)) return iso;
+  if (typeof iso === 'string' && iso.trim()) {
+    const ts = new Date(iso).getTime();
+    if (!Number.isNaN(ts)) return ts;
+  }
+  return Date.now();
+}
+
+function formatRelativeTime(ts: number): string {
+  if (!ts || Number.isNaN(ts)) return 'الآن';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 45) return 'الآن';
   const diffMin = Math.floor(diffSec / 60);
@@ -280,6 +288,7 @@ function normalizeRow(row: any, currentUid: string | null): FeedPostItem {
     typeof row?.author_handle === 'string' && row.author_handle.trim()
       ? row.author_handle.trim()
       : undefined;
+  const createdTs = parseTimestamp(row?.created_at);
 
   return {
     id: `cloud-${rawId}`,
@@ -297,7 +306,8 @@ function normalizeRow(row: any, currentUid: string | null): FeedPostItem {
       typeof row?.image_url === 'string' && row.image_url.trim()
         ? row.image_url.trim()
         : undefined,
-    createdAt: formatRelativeTime(row?.created_at),
+    createdAt: formatRelativeTime(createdTs),
+    createdAtTs: createdTs,
     likesCount: typeof row?.likes_count === 'number' ? row.likes_count : 0,
     sharesCount: typeof row?.shares_count === 'number' ? row.shares_count : 0,
     likedByMe: Boolean(currentUid && Array.isArray(row?.liked_by) && row.liked_by.includes(currentUid)),
@@ -319,6 +329,9 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     (typeof store?.profile?.name === 'string' && store.profile.name.trim()) || 'حساب وِصل';
   const currentUserAvatar =
     (typeof store?.profile?.avatar === 'string' && store.profile.avatar.trim()) || undefined;
+  const activeAccountKey = `${currentUserName}|${
+    (store as any)?.currentUser?.id || (store as any)?.user?.id || ''
+  }`;
 
   const [posts, setPosts] = useState<FeedPostItem[]>(() => cachedFeedPosts || []);
   const [loading, setLoading] = useState<boolean>(() => !cachedFeedPosts);
@@ -346,6 +359,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
 
   const commentInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const lastAccountKeyRef = useRef<string | null>(null);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -386,7 +400,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
           'id, user_id, author_name, author_handle, headline, content, image_url, created_at, likes_count, shares_count'
         )
         .order('created_at', { ascending: false })
-        .limit(20);
+        .limit(40);
 
       if (!mountedRef.current) return;
 
@@ -407,63 +421,80 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
   }, []);
 
   useEffect(() => {
-    void fetchPosts(false);
-  }, [fetchPosts]);
+    const accountChanged =
+      lastAccountKeyRef.current !== null && lastAccountKeyRef.current !== activeAccountKey;
+    lastAccountKeyRef.current = activeAccountKey;
+
+    if (accountChanged) {
+      cachedFeedPosts = null;
+      lastFeedFetchedAt = 0;
+      void fetchPosts(true);
+    } else {
+      void fetchPosts(false);
+    }
+  }, [fetchPosts, activeAccountKey]);
 
   const mergedPosts = useMemo(() => {
     const localMapped: FeedPostItem[] = storePosts
       .filter((p): p is Record<string, any> => Boolean(p && typeof p === 'object'))
-      .map((p, idx) => ({
-        id: String(p?.id || `local-${idx}`),
-        dbId: p?.dbId ? String(p.dbId) : undefined,
-        userId: p?.userId ? String(p.userId) : currentUid,
-        authorName:
-          (typeof p?.authorName === 'string' && p.authorName.trim()) || currentUserName,
-        authorHandle:
-          typeof p?.authorHandle === 'string' && p.authorHandle.trim()
-            ? p.authorHandle.trim()
-            : undefined,
-        authorAvatar:
-          typeof p?.authorAvatar === 'string' && p.authorAvatar.trim()
-            ? p.authorAvatar.trim()
-            : undefined,
-        headline: typeof p?.headline === 'string' ? p.headline : undefined,
-        content: typeof p?.content === 'string' ? p.content : '',
-        imageUrl:
-          (typeof p?.imageUrl === 'string' && p.imageUrl.trim()) ||
-          (typeof p?.image === 'string' && p.image.trim()) ||
-          undefined,
-        createdAt: typeof p?.createdAt === 'string' && p.createdAt ? p.createdAt : 'الآن',
-        likesCount: typeof p?.likesCount === 'number' ? p.likesCount : 0,
-        sharesCount: typeof p?.sharesCount === 'number' ? p.sharesCount : 0,
-        likedByMe: Boolean(p?.likedByMe),
-        comments: sanitizeComments(p?.comments),
-        interestState: null,
-        saved: false,
-        mutedNotifications: false,
-        reported: false,
-      }));
+      .map((p, idx) => {
+        const createdTs = parseTimestamp(p?.createdAt || p?.created_at);
+        return {
+          id: String(p?.id || `local-${idx}`),
+          dbId: p?.dbId ? String(p.dbId) : undefined,
+          userId: p?.userId ? String(p.userId) : currentUid,
+          authorName:
+            (typeof p?.authorName === 'string' && p.authorName.trim()) || currentUserName,
+          authorHandle:
+            typeof p?.authorHandle === 'string' && p.authorHandle.trim()
+              ? p.authorHandle.trim()
+              : undefined,
+          authorAvatar:
+            typeof p?.authorAvatar === 'string' && p.authorAvatar.trim()
+              ? p.authorAvatar.trim()
+              : undefined,
+          headline: typeof p?.headline === 'string' ? p.headline : undefined,
+          content: typeof p?.content === 'string' ? p.content : '',
+          imageUrl:
+            (typeof p?.imageUrl === 'string' && p.imageUrl.trim()) ||
+            (typeof p?.image === 'string' && p.image.trim()) ||
+            undefined,
+          createdAt:
+            typeof p?.createdAt === 'string' && p.createdAt.trim() && Number.isNaN(new Date(p.createdAt).getTime())
+              ? p.createdAt.trim()
+              : formatRelativeTime(createdTs),
+          createdAtTs: createdTs,
+          likesCount: typeof p?.likesCount === 'number' ? p.likesCount : 0,
+          sharesCount: typeof p?.sharesCount === 'number' ? p.sharesCount : 0,
+          likedByMe: Boolean(p?.likedByMe),
+          comments: sanitizeComments(p?.comments),
+          interestState: null,
+          saved: false,
+          mutedNotifications: false,
+          reported: false,
+        };
+      });
 
-    const seenContentAndImg = new Set<string>();
+    const seenKeys = new Set<string>();
     const combined: FeedPostItem[] = [];
-
-    for (const item of localMapped) {
-      const key = `${item.authorName}|${item.content.trim()}|${item.imageUrl || ''}`;
-      if (!seenContentAndImg.has(key)) {
-        seenContentAndImg.add(key);
-        combined.push(item);
-      }
-    }
 
     for (const item of posts) {
       const key = `${item.authorName}|${item.content.trim()}|${item.imageUrl || ''}`;
-      if (!seenContentAndImg.has(key)) {
-        seenContentAndImg.add(key);
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
         combined.push(item);
       }
     }
 
-    return combined;
+    for (const item of localMapped) {
+      const key = `${item.authorName}|${item.content.trim()}|${item.imageUrl || ''}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        combined.push(item);
+      }
+    }
+
+    return combined.sort((a, b) => b.createdAtTs - a.createdAtTs);
   }, [storePosts, posts, currentUid, currentUserName]);
 
   const handleOpenAuthorProfile = async (item: FeedPostItem) => {
