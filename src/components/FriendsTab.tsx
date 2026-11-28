@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, UserPlus, Check, X, UserCheck, Users, Trash2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { useAppStore } from '@/store/useAppStore';
+import { Avatar } from '@/components/UserCard';
 
 interface ProfileRow {
   id: string;
@@ -29,6 +31,9 @@ export function FriendsTab({
 }: {
   onOpenChatWithUser?: (userId: string, userName: string) => void;
 }) {
+  const store = useAppStore() as any;
+  const { addContact, openConversation } = store;
+
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => cachedFriendsUid);
   const [profiles, setProfiles] = useState<ProfileRow[]>(() => cachedProfiles || []);
   const [friendships, setFriendships] = useState<FriendshipRow[]>(() => cachedFriendships || []);
@@ -36,78 +41,6 @@ export function FriendsTab({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<SubTab>('requests');
   const [searchQuery, setSearchQuery] = useState('');
-
-  const loadData = useCallback(async (force = false) => {
-    if (
-      !force &&
-      cachedProfiles &&
-      cachedFriendships &&
-      Date.now() - lastFriendsFetchAt < FRIENDS_CACHE_TTL_MS
-    ) {
-      setProfiles(cachedProfiles);
-      setFriendships(cachedFriendships);
-      setCurrentUserId(cachedFriendsUid);
-      setLoading(false);
-      return;
-    }
-
-    if (!cachedProfiles) {
-      setLoading(true);
-    }
-    setErrorMsg(null);
-
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const uid = sessionData?.session?.user?.id ?? null;
-      setCurrentUserId(uid);
-      cachedFriendsUid = uid;
-
-      const { data: profs, error: profError } = await supabase
-        .from('profiles')
-        .select('id, full_name, avatar_url')
-        .limit(50);
-
-      if (profError) {
-        if (!cachedProfiles) {
-          setErrorMsg('تعذر تحميل قائمة المستخدمين');
-        }
-        setLoading(false);
-        return;
-      }
-
-      const nextProfiles = Array.isArray(profs) ? profs : [];
-      cachedProfiles = nextProfiles;
-      setProfiles(nextProfiles);
-
-      if (uid) {
-        const { data: rels, error: relError } = await supabase
-          .from('friendships')
-          .select('id, sender_id, receiver_id, status, created_at')
-          .or(`sender_id.eq.${uid},receiver_id.eq.${uid}`);
-
-        if (!relError && Array.isArray(rels)) {
-          const nextRels = rels as FriendshipRow[];
-          cachedFriendships = nextRels;
-          setFriendships(nextRels);
-        }
-      } else {
-        cachedFriendships = [];
-        setFriendships([]);
-      }
-
-      lastFriendsFetchAt = Date.now();
-    } catch {
-      if (!cachedProfiles) {
-        setErrorMsg('حدث خطأ أثناء تحميل بيانات الأصدقاء');
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadData(false);
-  }, [loadData]);
 
   const profileMap = useMemo(() => {
     const map = new Map<string, ProfileRow>();
@@ -134,8 +67,129 @@ export function FriendsTab({
     [profileMap]
   );
 
+  const syncFriendToStore = useCallback(
+    (otherId: string, profMap: Map<string, ProfileRow>, shouldFocusChat = false) => {
+      if (!otherId) return;
+      const p = profMap.get(otherId);
+      const name =
+        typeof p?.full_name === 'string' && p.full_name.trim().length > 0
+          ? p.full_name.trim()
+          : 'مستخدم وِصل';
+      const avatar =
+        typeof p?.avatar_url === 'string' && p.avatar_url.trim().length > 0
+          ? p.avatar_url.trim()
+          : '';
+
+      addContact?.({
+        id: otherId,
+        name,
+        username: `@${name.replace(/\s+/g, '_').toLowerCase()}`,
+        avatar,
+        phone: '',
+        isOnline: true,
+        isFriend: true,
+        isContact: true,
+      });
+
+      openConversation?.(otherId, {
+        userName: name,
+        avatar,
+        focus: shouldFocusChat,
+      });
+    },
+    [addContact, openConversation]
+  );
+
+  const loadData = useCallback(
+    async (force = false) => {
+      if (
+        !force &&
+        cachedProfiles &&
+        cachedFriendships &&
+        Date.now() - lastFriendsFetchAt < FRIENDS_CACHE_TTL_MS
+      ) {
+        setProfiles(cachedProfiles);
+        setFriendships(cachedFriendships);
+        setCurrentUserId(cachedFriendsUid);
+        setLoading(false);
+        return;
+      }
+
+      if (!cachedProfiles) {
+        setLoading(true);
+      }
+      setErrorMsg(null);
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const uid = sessionData?.session?.user?.id ?? null;
+        setCurrentUserId(uid);
+        cachedFriendsUid = uid;
+
+        const { data: profs, error: profError } = await supabase
+          .from('profiles')
+          .select('id, full_name, avatar_url')
+          .limit(50);
+
+        if (profError) {
+          if (!cachedProfiles) {
+            setErrorMsg('تعذر تحميل قائمة المستخدمين');
+          }
+          setLoading(false);
+          return;
+        }
+
+        const nextProfiles = Array.isArray(profs) ? profs : [];
+        cachedProfiles = nextProfiles;
+        setProfiles(nextProfiles);
+
+        const nextMap = new Map<string, ProfileRow>();
+        for (const item of nextProfiles) {
+          nextMap.set(item.id, item);
+        }
+
+        if (uid) {
+          const { data: rels, error: relError } = await supabase
+            .from('friendships')
+            .select('id, sender_id, receiver_id, status, created_at')
+            .or(`sender_id.eq.${uid},receiver_id.eq.${uid}`);
+
+          if (!relError && Array.isArray(rels)) {
+            const nextRels = rels as FriendshipRow[];
+            cachedFriendships = nextRels;
+            setFriendships(nextRels);
+
+            for (const rel of nextRels) {
+              if (rel.status === 'accepted') {
+                const otherId = rel.sender_id === uid ? rel.receiver_id : rel.sender_id;
+                syncFriendToStore(otherId, nextMap, false);
+              }
+            }
+          }
+        } else {
+          cachedFriendships = [];
+          setFriendships([]);
+        }
+
+        lastFriendsFetchAt = Date.now();
+      } catch {
+        if (!cachedProfiles) {
+          setErrorMsg('حدث خطأ أثناء تحميل بيانات الأصدقاء');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [syncFriendToStore]
+  );
+
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
   const triggerOpenChat = useCallback(
     (targetId: string, targetName: string, targetAvatar?: string) => {
+      syncFriendToStore(targetId, profileMap, true);
       try {
         window.dispatchEvent(
           new CustomEvent('wasl-open-chat', {
@@ -151,7 +205,7 @@ export function FriendsTab({
       }
       onOpenChatWithUser?.(targetId, targetName);
     },
-    [onOpenChatWithUser]
+    [onOpenChatWithUser, profileMap, syncFriendToStore]
   );
 
   const incomingRequests = useMemo(
@@ -239,7 +293,9 @@ export function FriendsTab({
   };
 
   const handleAcceptRequest = (friendshipId: string) => {
+    const targetRel = friendships.find((item) => item.id === friendshipId);
     const previous = friendships;
+
     setFriendships((prev) => {
       const next = prev.map((item) =>
         item.id === friendshipId ? { ...item, status: 'accepted' as const } : item
@@ -247,6 +303,12 @@ export function FriendsTab({
       cachedFriendships = next;
       return next;
     });
+
+    if (targetRel && currentUserId) {
+      const otherId =
+        targetRel.sender_id === currentUserId ? targetRel.receiver_id : targetRel.sender_id;
+      syncFriendToStore(otherId, profileMap, false);
+    }
 
     void (async () => {
       const { error } = await supabase
@@ -420,19 +482,7 @@ export function FriendsTab({
                   className="flex items-center justify-between gap-3 rounded-2xl bg-[#242526] border border-white/10 p-3.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {avatar ? (
-                      <img
-                        src={avatar}
-                        alt={name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-14 w-14 shrink-0 rounded-full object-cover border border-white/15"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-lg font-black text-white">
-                        {name.slice(0, 1)}
-                      </div>
-                    )}
+                    <Avatar src={avatar} name={name} size="lg" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">{name}</p>
                       <p className="text-[11px] text-slate-400">أرسل لك طلب صداقة</p>
@@ -488,19 +538,7 @@ export function FriendsTab({
                   className="flex items-center justify-between gap-3 rounded-2xl bg-[#242526] border border-white/10 p-3.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {avatar ? (
-                      <img
-                        src={avatar}
-                        alt={name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-14 w-14 shrink-0 rounded-full object-cover border border-white/15"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-lg font-black text-white">
-                        {name.slice(0, 1)}
-                      </div>
-                    )}
+                    <Avatar src={avatar} name={name} size="lg" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">{name}</p>
                       <p className="text-[11px] text-slate-400">حساب في وِصل</p>
@@ -562,19 +600,7 @@ export function FriendsTab({
                   className="flex items-center justify-between gap-3 rounded-2xl bg-[#242526] border border-white/10 p-3.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {avatar ? (
-                      <img
-                        src={avatar}
-                        alt={name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-12 w-12 shrink-0 rounded-full object-cover border border-white/15"
-                      />
-                    ) : (
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-base font-black text-white">
-                        {name.slice(0, 1)}
-                      </div>
-                    )}
+                    <Avatar src={avatar} name={name} size="md" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">{name}</p>
                       <p className="flex items-center gap-1 text-[11px] text-emerald-400">
