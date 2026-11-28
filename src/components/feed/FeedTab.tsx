@@ -5,7 +5,6 @@ import {
   Share2,
   Trash2,
   Send,
-  RefreshCw,
   X,
   ThumbsUp,
   CornerDownLeft,
@@ -343,7 +342,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
 
   const [posts, setPosts] = useState<FeedPostItem[]>(() => cachedFeedPosts || []);
   const [loading, setLoading] = useState<boolean>(() => !cachedFeedPosts);
-  const [refreshing, setRefreshing] = useState(false);
+  const [, setRefreshing] = useState(false);
   const [currentUid, setCurrentUid] = useState<string | null>(null);
 
   const [activeSheetPostId, setActiveSheetPostId] = useState<string | null>(null);
@@ -395,7 +394,6 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
       else setRefreshing(true);
     }
 
-    // مؤقت أمان حتى لا تعلق شاشة التحميل أبداً
     const safetyTimer = window.setTimeout(() => {
       if (mountedRef.current) {
         setLoading(false);
@@ -446,6 +444,16 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
       void fetchPosts(false);
     }
   }, [fetchPosts, activeAccountKey]);
+
+  useEffect(() => {
+    const handleTabRefresh = () => {
+      void fetchPosts(true);
+    };
+    window.addEventListener('wasl-refresh-feed', handleTabRefresh);
+    return () => {
+      window.removeEventListener('wasl-refresh-feed', handleTabRefresh);
+    };
+  }, [fetchPosts]);
 
   const mergedPosts = useMemo(() => {
     const localMapped: FeedPostItem[] = storePosts
@@ -867,19 +875,6 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
 
   return (
     <div dir="rtl" className="space-y-3 pb-8">
-      <div className="flex items-center justify-between px-1">
-        <span className="text-xs font-extrabold text-slate-400">أحدث المنشورات</span>
-        <button
-          type="button"
-          onClick={() => void fetchPosts(true)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-cyan-300 hover:border-cyan-500/40 disabled:opacity-50 transition"
-        >
-          <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
-          <span>{refreshing ? 'تحديث...' : 'تحديث'}</span>
-        </button>
-      </div>
-
       {notice && (
         <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-300">
           {notice}
@@ -1031,7 +1026,6 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
         })
       )}
 
-      {/* شاشة ملف الشخص عند الضغط على صورته */}
       {selectedUserProfile && (
         <div
           dir="rtl"
@@ -1248,7 +1242,6 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
         </div>
       )}
 
-      {/* القائمة السفلية للمنشور */}
       {activeMenuPost && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70"
@@ -1454,7 +1447,6 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
         </div>
       )}
 
-      {/* نافذة التعليقات المنبثقة */}
       {activePost && (
         <div
           dir="rtl"
