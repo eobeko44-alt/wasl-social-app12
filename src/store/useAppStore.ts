@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Conversation, Post, Story, User } from '@/types';
-import { currentUser, mockConversations, mockPosts, mockStories, mockUsers } from '@/data/mockData';
+import { currentUser } from '@/data/mockData';
 
 /* =====================================================================
  *  أدوات مساعدة
  * ===================================================================== */
 
 let idCounter = 100;
-// معرّف فريد حتى لا يتعارض مع بيانات محفوظة سابقاً
-const nextId = () => `new-${Date.now().toString(36)}-${idCounter++}`;
+const nextId = () => `msg-${Date.now().toString(36)}-${idCounter++}`;
 
 function clone<T>(value: T): T {
   try {
@@ -19,8 +18,21 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function isSafeImageUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('/')
+  );
+}
+
 /* =====================================================================
- *  حالة التطبيق المرتبطة بالمستخدم (user_id)
+ *  حالة التطبيق المرتبطة بالمستخدم (user_id) - بدون بيانات تجريبية
  * ===================================================================== */
 
 interface SharedState {
@@ -32,20 +44,28 @@ interface SharedState {
   activeConversationId: string | null;
 }
 
-// كل مفاتيح التخزين الخاصة بالحساب تبدأ بهذه البادئة + user_id
 const USER_KEY_PREFIX = 'wasl_user_';
 const ACTIVE_USER_KEY = 'wasl_active_user_id';
+const STORE_SCHEMA_VERSION = 'v2_real_only';
 
-const storageKeyFor = (userId: string) => `${USER_KEY_PREFIX}${userId}_state`;
+const storageKeyFor = (userId: string) => `${USER_KEY_PREFIX}${userId}_state_${STORE_SCHEMA_VERSION}`;
+
+function createEmptyProfile(): User {
+  const base = clone(currentUser);
+  return {
+    ...base,
+    avatar: isSafeImageUrl(base?.avatar) ? base.avatar : '',
+  };
+}
 
 function createInitialState(): SharedState {
   return {
-    users: clone(mockUsers),
-    posts: clone(mockPosts),
-    conversations: clone(mockConversations),
-    stories: clone(mockStories),
-    profile: clone(currentUser),
-    activeConversationId: mockConversations[0]?.id ?? null,
+    users: [],
+    posts: [],
+    conversations: [],
+    stories: [],
+    profile: createEmptyProfile(),
+    activeConversationId: null,
   };
 }
 
@@ -68,14 +88,13 @@ function getState(): SharedState {
   return state;
 }
 
-/** حفظ حالة الحساب الحالي فقط، تحت مفتاح يحمل user_id الخاص به */
 function persistState() {
   if (!activeUserId) return;
   try {
     localStorage.setItem(storageKeyFor(activeUserId), JSON.stringify(state));
     localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
   } catch {
-    // تجاهل أخطاء التخزين (امتلاء المساحة أو الوضع الخاص)
+    // تجاهل أخطاء التخزين
   }
 }
 
@@ -85,26 +104,46 @@ function loadPersistedState(userId: string): SharedState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SharedState>;
     const base = createInitialState();
+    const cleanedConversations: Conversation[] = Array.isArray(parsed.conversations)
+      ? parsed.conversations.map((c: any) => ({
+          ...c,
+          id: String(c?.id || ''),
+          user: {
+            ...(c?.user ?? {}),
+            id: String(c?.user?.id ?? c?.id ?? ''),
+            name: String(c?.user?.name || 'مستخدم وِصل'),
+            username: String(c?.user?.username || '@user'),
+            avatar: isSafeImageUrl(c?.user?.avatar) ? String(c.user.avatar) : '',
+            phone: String(c?.user?.phone || ''),
+            isOnline: Boolean(c?.user?.isOnline),
+            isFriend: true,
+          },
+          messages: Array.isArray(c?.messages) ? c.messages : [],
+          unread: Number(c?.unread ?? 0),
+        }))
+      : [];
+
     return {
-      users: Array.isArray(parsed.users) ? parsed.users : base.users,
-      posts: Array.isArray(parsed.posts) ? parsed.posts : base.posts,
-      conversations: Array.isArray(parsed.conversations) ? parsed.conversations : base.conversations,
-      stories: Array.isArray(parsed.stories) ? parsed.stories : base.stories,
-      profile: parsed.profile ? { ...base.profile, ...parsed.profile, id: userId } : { ...base.profile, id: userId },
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+      conversations: cleanedConversations,
+      stories: Array.isArray(parsed.stories) ? parsed.stories : [],
+      profile: parsed.profile
+        ? {
+            ...base.profile,
+            ...parsed.profile,
+            id: userId,
+            avatar: isSafeImageUrl(parsed.profile.avatar) ? parsed.profile.avatar : '',
+          }
+        : { ...base.profile, id: userId },
       activeConversationId:
-        parsed.activeConversationId !== undefined ? parsed.activeConversationId : base.activeConversationId,
+        parsed.activeConversationId !== undefined ? parsed.activeConversationId : null,
     };
   } catch {
     return null;
   }
 }
 
-/**
- * حذف بيانات الحسابات من التخزين المحلي.
- * - إن مُرّر exceptUserId: تُحذف بيانات كل الحسابات الأخرى ويبقى هذا الحساب.
- * - إن لم يُمرَّر: تُحذف بيانات كل الحسابات (تسجيل الخروج).
- * لا يمس مفتاح الثيم لأنه إعداد للجهاز وليس للحساب.
- */
 function wipeUserStorage(exceptUserId?: string | null) {
   const keepKey = exceptUserId ? storageKeyFor(exceptUserId) : null;
 
@@ -118,7 +157,9 @@ function wipeUserStorage(exceptUserId?: string | null) {
           if (!exceptUserId) toRemove.push(key);
           continue;
         }
-        if (key.startsWith(USER_KEY_PREFIX) && key !== keepKey) toRemove.push(key);
+        if (key.startsWith(USER_KEY_PREFIX) && key !== keepKey) {
+          toRemove.push(key);
+        }
       }
       toRemove.forEach((k) => storage.removeItem(k));
     } catch {
@@ -154,7 +195,16 @@ export function activateUser(userId: string | null | undefined, seed?: Partial<U
     state = persisted;
   } else {
     const fresh = createInitialState();
-    state = { ...fresh, profile: { ...fresh.profile, ...(seed ?? {}), id: userId } };
+    const safeSeedAvatar = isSafeImageUrl(seed?.avatar) ? seed?.avatar : '';
+    state = {
+      ...fresh,
+      profile: {
+        ...fresh.profile,
+        ...(seed ?? {}),
+        id: userId,
+        avatar: safeSeedAvatar ?? fresh.profile.avatar,
+      },
+    };
   }
 
   activeUserId = userId;
@@ -217,25 +267,50 @@ function setSharedDarkMode(next: boolean) {
 }
 
 /* =====================================================================
- *  الإجراءات (على مستوى الملف، تعمل على الحالة المشتركة للحساب الحالي)
+ *  الإجراءات
  * ===================================================================== */
 
 function addFriend(user: User) {
-  updateState((s) => ({
-    users: s.users.map((u) => (u.id === user.id ? { ...u, isFriend: true } : u)),
-    posts: s.posts.map((p) =>
-      p.author.id === user.id ? { ...p, author: { ...p.author, isFriend: true } } : p
-    ),
-  }));
+  const safeUser: User = {
+    ...user,
+    avatar: isSafeImageUrl(user.avatar) ? user.avatar : '',
+    isFriend: true,
+  };
+  updateState((s) => {
+    const exists = s.users.some((u) => u.id === safeUser.id);
+    return {
+      users: exists
+        ? s.users.map((u) => (u.id === safeUser.id ? { ...u, ...safeUser, isFriend: true } : u))
+        : [safeUser, ...s.users],
+      posts: s.posts.map((p) =>
+        p.author.id === safeUser.id ? { ...p, author: { ...p.author, isFriend: true } } : p
+      ),
+    };
+  });
 }
 
 function addContact(user: User) {
-  updateState((s) => ({
-    users: s.users.map((u) => (u.id === user.id ? { ...u, isContact: true, isFriend: true } : u)),
-    posts: s.posts.map((p) =>
-      p.author.id === user.id ? { ...p, author: { ...p.author, isContact: true, isFriend: true } } : p
-    ),
-  }));
+  const safeUser: User = {
+    ...user,
+    avatar: isSafeImageUrl(user.avatar) ? user.avatar : '',
+    isContact: true,
+    isFriend: true,
+  };
+  updateState((s) => {
+    const exists = s.users.some((u) => u.id === safeUser.id);
+    return {
+      users: exists
+        ? s.users.map((u) =>
+            u.id === safeUser.id ? { ...u, ...safeUser, isContact: true, isFriend: true } : u
+          )
+        : [safeUser, ...s.users],
+      posts: s.posts.map((p) =>
+        p.author.id === safeUser.id
+          ? { ...p, author: { ...p.author, isContact: true, isFriend: true } }
+          : p
+      ),
+    };
+  });
 }
 
 function addContactByHandle(handle: string): { ok: boolean; error?: string } {
@@ -243,8 +318,8 @@ function addContactByHandle(handle: string): { ok: boolean; error?: string } {
   if (!clean) return { ok: false, error: 'الرجاء إدخال رقم هاتف أو اسم مستخدم' };
   const found = state.users.find(
     (u) =>
-      u.username.replace(/^@/, '') === clean.replace(/^@/, '') ||
-      u.phone.replace(/\s+/g, '') === clean.replace(/^\+?966/, '+966').replace(/\s+/g, '')
+      (u.username || '').replace(/^@/, '') === clean ||
+      (u.phone || '').replace(/\s+/g, '') === clean
   );
   if (!found) return { ok: false, error: 'لم نجد مستخدماً بهذا الاسم أو الرقم' };
   if (found.isContact) return { ok: false, error: 'هذا الشخص موجود مسبقاً في جهات اتصالك' };
@@ -276,13 +351,14 @@ function addComment(postId: string, text: string) {
 }
 
 function createPost(text: string, imageUrl?: string) {
+  const safeImg = isSafeImageUrl(imageUrl) ? imageUrl : undefined;
   updateState((s) => ({
     posts: [
       {
         id: nextId(),
         author: s.profile,
         text,
-        imageUrl,
+        imageUrl: safeImg,
         createdAt: 'الآن',
         likes: 0,
         likedByMe: false,
@@ -295,11 +371,12 @@ function createPost(text: string, imageUrl?: string) {
 
 function addPost(newPost: Post | Record<string, any>) {
   updateState((s) => {
+    const rawImg = newPost.imageUrl || newPost.image;
     const normalized: Post = {
       id: String(newPost.id || nextId()),
       author: newPost.author || s.profile,
       text: String(newPost.text ?? newPost.content ?? ''),
-      imageUrl: newPost.imageUrl || newPost.image,
+      imageUrl: isSafeImageUrl(rawImg) ? String(rawImg) : undefined,
       createdAt: String(newPost.createdAt || 'الآن'),
       likes: Number(newPost.likes ?? 0),
       likedByMe: Boolean(newPost.likedByMe ?? false),
@@ -311,42 +388,105 @@ function addPost(newPost: Post | Record<string, any>) {
   });
 }
 
+function matchesConversationTarget(conv: any, targetId: string): boolean {
+  if (!conv || !targetId) return false;
+  const cleanTarget = targetId.replace(/^conv-/, '');
+  return (
+    conv.id === targetId ||
+    conv.id === `conv-${cleanTarget}` ||
+    conv.user?.id === targetId ||
+    conv.user?.id === cleanTarget ||
+    conv.peerId === targetId ||
+    conv.peerId === cleanTarget
+  );
+}
+
 function sendMessage(conversationId: string, text: string) {
-  updateState((s) => ({
-    conversations: s.conversations.map((c) =>
-      c.id === conversationId
-        ? {
-            ...c,
-            messages: [...c.messages, { id: nextId(), senderId: 'me', text, createdAt: 'الآن' }],
-          }
-        : c
-    ),
-  }));
+  const cleanText = text.trim();
+  if (!cleanText) return;
+
+  updateState((s) => {
+    const targetKey = conversationId || s.activeConversationId || '';
+    const newMsg = {
+      id: nextId(),
+      senderId: 'me',
+      text: cleanText,
+      createdAt: 'الآن',
+      isDelivered: true,
+      isRead: false,
+    };
+
+    const exists = s.conversations.some((c) => matchesConversationTarget(c, targetKey));
+    if (exists) {
+      const updated = s.conversations.map((c) =>
+        matchesConversationTarget(c, targetKey)
+          ? {
+              ...c,
+              messages: [...(Array.isArray(c.messages) ? c.messages : []), newMsg],
+            }
+          : c
+      );
+      const matchedConv = updated.find((c) => matchesConversationTarget(c, targetKey));
+      return {
+        conversations: updated,
+        activeConversationId: matchedConv?.id ?? s.activeConversationId,
+      };
+    }
+
+    const cleanPeerId = targetKey.replace(/^conv-/, '') || `user-${Date.now()}`;
+    const newConvId = `conv-${cleanPeerId}`;
+    const fallbackUser: User = {
+      id: cleanPeerId,
+      name: 'مستخدم وِصل',
+      username: '@user',
+      avatar: '',
+      phone: '',
+      isOnline: true,
+      isFriend: true,
+    };
+
+    return {
+      conversations: [
+        {
+          id: newConvId,
+          user: fallbackUser,
+          messages: [newMsg],
+          unread: 0,
+        },
+        ...s.conversations,
+      ],
+      activeConversationId: newConvId,
+    };
+  });
 }
 
 function openConversation(conversationId: string, meta?: { userName?: string; avatar?: string }) {
-  // 1. إذا كان المعرّف يطابق محادثة موجودة بالفعل
-  const byConvId = state.conversations.find((c) => c.id === conversationId);
-  if (byConvId) {
+  if (!conversationId) return;
+  const cleanId = conversationId.replace(/^conv-/, '');
+  const safeMetaAvatar = isSafeImageUrl(meta?.avatar) ? meta?.avatar?.trim() : '';
+
+  const existing = state.conversations.find((c) => matchesConversationTarget(c, conversationId));
+  if (existing) {
     updateState((s) => ({
-      activeConversationId: byConvId.id,
-      conversations: s.conversations.map((c) => (c.id === byConvId.id ? { ...c, unread: 0 } : c)),
+      activeConversationId: existing.id,
+      conversations: s.conversations.map((c) =>
+        c.id === existing.id
+          ? {
+              ...c,
+              unread: 0,
+              user: {
+                ...c.user,
+                name: meta?.userName?.trim() || c.user?.name || 'مستخدم وِصل',
+                avatar: safeMetaAvatar || (isSafeImageUrl(c.user?.avatar) ? c.user.avatar : ''),
+              },
+            }
+          : c
+      ),
     }));
     return;
   }
 
-  // 2. إذا كان المعرّف يطابق user.id لمحادثة موجودة بالفعل
-  const byUserId = state.conversations.find((c) => c.user?.id === conversationId);
-  if (byUserId) {
-    updateState((s) => ({
-      activeConversationId: byUserId.id,
-      conversations: s.conversations.map((c) => (c.id === byUserId.id ? { ...c, unread: 0 } : c)),
-    }));
-    return;
-  }
-
-  // 3. إنشاء محادثة جديدة فوراً لهذا المستخدم وتعيينها كمحادثة نشطة
-  const knownUser = state.users.find((u) => u.id === conversationId);
+  const knownUser = state.users.find((u) => u.id === cleanId || u.id === conversationId);
   const cleanName = (meta?.userName || knownUser?.name || 'مستخدم وِصل').trim();
   const cleanHandle =
     knownUser?.username ||
@@ -354,16 +494,17 @@ function openConversation(conversationId: string, meta?: { userName?: string; av
 
   const targetUser: User = {
     ...(knownUser ?? ({} as User)),
-    id: conversationId,
+    id: cleanId,
     name: cleanName,
     username: cleanHandle,
-    avatar: meta?.avatar || knownUser?.avatar || '',
+    avatar:
+      safeMetaAvatar || (isSafeImageUrl(knownUser?.avatar) ? knownUser!.avatar : ''),
     phone: knownUser?.phone || '',
     isOnline: knownUser?.isOnline ?? true,
     isFriend: true,
   };
 
-  const newConvId = `conv-${conversationId}`;
+  const newConvId = `conv-${cleanId}`;
   updateState((s) => ({
     conversations: [{ id: newConvId, user: targetUser, messages: [], unread: 0 }, ...s.conversations],
     activeConversationId: newConvId,
@@ -382,7 +523,20 @@ function markStorySeen(storyId: string) {
 
 function updateProfile(updates: Partial<User>) {
   const { id: _ignored, ...safeUpdates } = updates as Partial<User> & { id?: string };
-  updateState((s) => ({ profile: { ...s.profile, ...safeUpdates } }));
+  const nextAvatar =
+    safeUpdates.avatar !== undefined
+      ? isSafeImageUrl(safeUpdates.avatar)
+        ? safeUpdates.avatar
+        : ''
+      : undefined;
+
+  updateState((s) => ({
+    profile: {
+      ...s.profile,
+      ...safeUpdates,
+      ...(nextAvatar !== undefined ? { avatar: nextAvatar } : {}),
+    },
+  }));
 }
 
 /* =====================================================================
