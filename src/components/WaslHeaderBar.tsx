@@ -494,7 +494,7 @@ export function WaslHeaderBar({
         .select('id, user_id, author_name, type, content, media_url, music_title, theme_id, expires_at')
         .gt('expires_at', nowIso)
         .order('created_at', { ascending: false })
-        .limit(25);
+        .limit(20);
 
       if (!error && Array.isArray(data)) {
         const mapped: StoryItem[] = data.map((row: any) => {
@@ -543,7 +543,7 @@ export function WaslHeaderBar({
           .select('*')
           .eq('user_id', currentUid)
           .order('created_at', { ascending: false })
-          .limit(50);
+          .limit(35);
 
         if (!cancelled && !error && Array.isArray(data)) {
           setNotifications(data as NotificationItem[]);
@@ -919,9 +919,6 @@ export function WaslHeaderBar({
     }
   };
 
-  // =========================================================
-  // شاشة «قصة جديدة» + شاشة قصة النص الكاملة (Full Screen)
-  // =========================================================
   const [newStoryScreenOpen, setNewStoryScreenOpen] = useState(false);
   const [fullTextStoryOpen, setFullTextStoryOpen] = useState(false);
   const [storyMode, setStoryMode] = useState<'gallery' | 'text' | 'music' | 'camera'>('gallery');
@@ -1135,9 +1132,6 @@ export function WaslHeaderBar({
     setStoryViewersList([effectiveName]);
   };
 
-  // =========================================================
-  // نافذة إنشاء منشور عادي
-  // =========================================================
   const [postModalOpen, setPostModalOpen] = useState(false);
   const [postText, setPostText] = useState('');
   const [selectedTheme, setSelectedTheme] = useState<string>('none');
@@ -1559,7 +1553,6 @@ export function WaslHeaderBar({
         className="hidden"
       />
 
-      {/* 1. الهيدر العلوي */}
       <div className="flex items-center justify-between px-4 pt-3 pb-2">
         <span className="text-2xl font-black tracking-tight text-cyan-400">
           وِصل
@@ -1606,7 +1599,6 @@ export function WaslHeaderBar({
         </div>
       </div>
 
-      {/* شريط البحث العام العائم */}
       {searchOpen && (
         <div className="relative px-4 pb-2.5 border-b border-slate-800 bg-[#0A0F1C]">
           <div className="flex items-center gap-2 rounded-xl bg-slate-900 border border-slate-800 px-3 py-2">
@@ -1689,7 +1681,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* 2. شريط التبويبات العلوي */}
       <nav
         aria-label="أقسام التطبيق"
         className="relative grid grid-cols-4 bg-[#0A0F1C] border-b border-slate-800"
@@ -1728,7 +1719,6 @@ export function WaslHeaderBar({
         })}
       </nav>
 
-      {/* قسم الإشعارات */}
       {activeTab === 'notifications' && (
         <section aria-label="الإشعارات" className="bg-[#0A0F1C] border-b border-slate-800">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
@@ -1810,7 +1800,6 @@ export function WaslHeaderBar({
         </section>
       )}
 
-      {/* 3. شريط «بم تفكر؟» + شريط القصص */}
       {activeTab === 'feed' && (
         <>
           <div className="flex items-center gap-2.5 px-4 py-2.5 border-b border-slate-900">
@@ -1919,6 +1908,7 @@ export function WaslHeaderBar({
                       src={story.image}
                       muted
                       playsInline
+                      preload="metadata"
                       className="absolute inset-0 h-full w-full object-cover"
                     />
                   ) : (
@@ -1953,15 +1943,11 @@ export function WaslHeaderBar({
         </>
       )}
 
-      {/* =========================================================
-          شاشة قصة النص الكاملة (Full Screen) عند الضغط على «نص» Aa
-         ========================================================= */}
       {fullTextStoryOpen && (
         <div
           dir="rtl"
           className={`fixed inset-0 z-[75] flex flex-col justify-between ${activeTextStoryTheme.bgClass} text-white`}
         >
-          {/* شريط علوي: X للإغلاق و ⚙️ للإعدادات */}
           <div className="flex items-center justify-between px-4 pt-4 pb-2">
             <button
               type="button"
@@ -1993,7 +1979,6 @@ export function WaslHeaderBar({
             </div>
           )}
 
-          {/* مساحة الكتابة في المنتصف */}
           <div className="my-auto px-6">
             <textarea
               rows={4}
@@ -2008,7 +1993,6 @@ export function WaslHeaderBar({
             />
           </div>
 
-          {/* شريط الألوان وزر «مشاركة الآن» */}
           <div className="space-y-3 pb-4">
             <div className="flex items-center gap-2.5 overflow-x-auto px-4 py-1">
               {TEXT_STORY_THEMES.map((item) => {
@@ -2041,16 +2025,12 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* =========================================================
-          شاشة «قصة جديدة» الكاملة بدون مربعات وهمية فارغة
-         ========================================================= */}
       {newStoryScreenOpen && !fullTextStoryOpen && (
         <div
           dir="rtl"
           className="fixed inset-0 z-[65] flex flex-col justify-between bg-[#0F1115] text-white overflow-y-auto"
         >
           <div>
-            {/* الشريط العلوي */}
             <div className="sticky top-0 z-20 flex items-center justify-between border-b border-white/10 bg-[#181A20] px-4 py-3">
               <button
                 type="button"
@@ -2077,7 +2057,6 @@ export function WaslHeaderBar({
               </button>
             </div>
 
-            {/* صف الأزرار الثلاثة المستقلة: نص (Aa) / موسيقى / كاميرا */}
             <div className="grid grid-cols-3 gap-2.5 px-4 pt-3.5 pb-2">
               <button
                 type="button"
@@ -2138,7 +2117,6 @@ export function WaslHeaderBar({
               </div>
             )}
 
-            {/* وضع الموسيقى المستقل */}
             {storyMode === 'music' && (
               <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-4 space-y-3">
                 <div className="rounded-2xl bg-gradient-to-br from-pink-600/40 via-purple-700/40 to-cyan-600/30 border border-white/10 p-4 space-y-2.5">
@@ -2164,7 +2142,6 @@ export function WaslHeaderBar({
               </div>
             )}
 
-            {/* معاينة الوسائط المختارة من الجهاز (صورة أو فيديو) */}
             {storyImageData && storyMode !== 'music' && (
               <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-3 space-y-2.5">
                 <div className="relative overflow-hidden rounded-xl border border-white/10 bg-black">
@@ -2203,7 +2180,6 @@ export function WaslHeaderBar({
               </div>
             )}
 
-            {/* شريط التحكم بالمعرض */}
             <div className="flex items-center justify-between px-4 py-2.5 mt-1 border-y border-white/10 bg-[#14171D]">
               <button
                 type="button"
@@ -2232,7 +2208,6 @@ export function WaslHeaderBar({
               </button>
             </div>
 
-            {/* بطاقة مباشرة لاختيار صورة أو فيديو من جهازك بدون مربعات وهمية فارغة */}
             <div className="px-4 py-4">
               <button
                 type="button"
@@ -2252,7 +2227,6 @@ export function WaslHeaderBar({
             </div>
           </div>
 
-          {/* زر نشر القصة السفلي */}
           <div className="sticky bottom-0 border-t border-white/10 bg-[#181A20] p-3.5">
             <button
               type="button"
@@ -2266,7 +2240,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* نافذة عرض القصة وعدد المشاهدات (status_views) */}
       {viewingStory && (
         <div
           dir="rtl"
@@ -2333,7 +2306,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* نافذة إنشاء منشور بالشكل الجديد */}
       {postModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4">
           <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-white/10 bg-[#1c1d21] text-white flex flex-col justify-between">
@@ -2517,7 +2489,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* القائمة الجانبية عند الضغط على ☰ */}
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex justify-start bg-black/65">
           <div className="w-80 max-w-[85vw] h-full overflow-y-auto bg-slate-900 border-l border-slate-800 p-4 flex flex-col justify-between gap-4">
@@ -2674,7 +2645,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* نافذة تبديل الحساب */}
       {switchModalOpen && (
         <div
           dir="rtl"
@@ -2796,7 +2766,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* شاشة الإعدادات والخصوصية الكاملة */}
       {settingsScreenOpen && (
         <div
           dir="rtl"
@@ -3058,7 +3027,6 @@ export function WaslHeaderBar({
         </div>
       )}
 
-      {/* نافذة تعديل الاسم */}
       {editDetailsOpen && (
         <div
           dir="rtl"
