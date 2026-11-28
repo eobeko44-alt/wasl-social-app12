@@ -63,15 +63,21 @@ function DefaultAvatar({
   iconSizeClass?: string;
   className?: string;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
   const cleanSrc = typeof src === 'string' ? src.trim() : '';
 
-  if (cleanSrc) {
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cleanSrc]);
+
+  if (cleanSrc && !imgFailed) {
     return (
       <img
         src={cleanSrc}
         alt={alt}
         loading="lazy"
         decoding="async"
+        onError={() => setImgFailed(true)}
         className={`${sizeClass} shrink-0 rounded-full object-cover border border-cyan-500/25 ${className}`}
       />
     );
@@ -310,7 +316,9 @@ function normalizeRow(row: any, currentUid: string | null): FeedPostItem {
     createdAtTs: createdTs,
     likesCount: typeof row?.likes_count === 'number' ? row.likes_count : 0,
     sharesCount: typeof row?.shares_count === 'number' ? row.shares_count : 0,
-    likedByMe: Boolean(currentUid && Array.isArray(row?.liked_by) && row.liked_by.includes(currentUid)),
+    likedByMe: Boolean(
+      currentUid && Array.isArray(row?.liked_by) && row.liked_by.includes(currentUid)
+    ),
     comments: sanitizeComments(row?.comments),
     interestState: null,
     saved: false,
@@ -348,11 +356,9 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
   const [expandedRepliesIds, setExpandedRepliesIds] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState('');
 
-  // حالة قائمة الثلاث نقاط وشاشة "خيارات إضافية"
   const [menuPostId, setMenuPostId] = useState<string | null>(null);
   const [showExtraOptions, setShowExtraOptions] = useState(false);
 
-  // حالة عرض ملف الشخص عند الضغط على صورته
   const [selectedUserProfile, setSelectedUserProfile] = useState<SelectedUserProfile | null>(null);
   const [profileSubTab, setProfileSubTab] = useState<'all' | 'photos' | 'about'>('all');
   const [isFollowingTargetUser, setIsFollowingTargetUser] = useState(false);
@@ -389,6 +395,14 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
       else setRefreshing(true);
     }
 
+    // مؤقت أمان حتى لا تعلق شاشة التحميل أبداً
+    const safetyTimer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }, 4000);
+
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const uid = sessionData?.session?.user?.id ?? null;
@@ -396,9 +410,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
 
       const { data, error } = await supabase
         .from('posts')
-        .select(
-          'id, user_id, author_name, author_handle, headline, content, image_url, created_at, likes_count, shares_count'
-        )
+        .select('*')
         .order('created_at', { ascending: false })
         .limit(40);
 
@@ -413,6 +425,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     } catch {
       // الاحتفاظ بالمنشورات الحالية عند تعذر الاتصال
     } finally {
+      window.clearTimeout(safetyTimer);
       if (mountedRef.current) {
         setLoading(false);
         setRefreshing(false);
@@ -439,32 +452,50 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
       .filter((p): p is Record<string, any> => Boolean(p && typeof p === 'object'))
       .map((p, idx) => {
         const createdTs = parseTimestamp(p?.createdAt || p?.created_at);
+        const authorObj =
+          p?.author && typeof p.author === 'object' ? (p.author as Record<string, any>) : null;
+        const resolvedAuthorName =
+          (typeof p?.authorName === 'string' && p.authorName.trim()) ||
+          (typeof authorObj?.name === 'string' && authorObj.name.trim()) ||
+          currentUserName;
+        const resolvedAuthorAvatar =
+          (typeof p?.authorAvatar === 'string' && p.authorAvatar.trim()) ||
+          (typeof authorObj?.avatar === 'string' && authorObj.avatar.trim()) ||
+          undefined;
+        const resolvedContent =
+          (typeof p?.content === 'string' && p.content) ||
+          (typeof p?.text === 'string' && p.text) ||
+          '';
+
         return {
           id: String(p?.id || `local-${idx}`),
           dbId: p?.dbId ? String(p.dbId) : undefined,
           userId: p?.userId ? String(p.userId) : currentUid,
-          authorName:
-            (typeof p?.authorName === 'string' && p.authorName.trim()) || currentUserName,
+          authorName: resolvedAuthorName,
           authorHandle:
             typeof p?.authorHandle === 'string' && p.authorHandle.trim()
               ? p.authorHandle.trim()
               : undefined,
-          authorAvatar:
-            typeof p?.authorAvatar === 'string' && p.authorAvatar.trim()
-              ? p.authorAvatar.trim()
-              : undefined,
+          authorAvatar: resolvedAuthorAvatar,
           headline: typeof p?.headline === 'string' ? p.headline : undefined,
-          content: typeof p?.content === 'string' ? p.content : '',
+          content: resolvedContent,
           imageUrl:
             (typeof p?.imageUrl === 'string' && p.imageUrl.trim()) ||
             (typeof p?.image === 'string' && p.image.trim()) ||
             undefined,
           createdAt:
-            typeof p?.createdAt === 'string' && p.createdAt.trim() && Number.isNaN(new Date(p.createdAt).getTime())
+            typeof p?.createdAt === 'string' &&
+            p.createdAt.trim() &&
+            Number.isNaN(new Date(p.createdAt).getTime())
               ? p.createdAt.trim()
               : formatRelativeTime(createdTs),
           createdAtTs: createdTs,
-          likesCount: typeof p?.likesCount === 'number' ? p.likesCount : 0,
+          likesCount:
+            typeof p?.likesCount === 'number'
+              ? p.likesCount
+              : typeof p?.likes === 'number'
+                ? p.likes
+                : 0,
           sharesCount: typeof p?.sharesCount === 'number' ? p.sharesCount : 0,
           likedByMe: Boolean(p?.likedByMe),
           comments: sanitizeComments(p?.comments),
@@ -1217,7 +1248,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
         </div>
       )}
 
-      {/* القائمة السفلية للمنشور مطابقة للصور (مهتم / غير مهتم / حفظ المنشور / الإبلاغ عن المنشور / خيارات إضافية) */}
+      {/* القائمة السفلية للمنشور */}
       {activeMenuPost && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70"
