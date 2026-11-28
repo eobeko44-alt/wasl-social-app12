@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
+import { MessageReadReceipt } from '../WaslChatsPresenceBar';
 
 export default function ChatList({
   className = '',
@@ -52,8 +53,16 @@ export default function ChatList({
           <p className="px-4 py-8 text-center text-sm text-slate-500">لا توجد محادثات مطابقة</p>
         )}
         {filtered.map((conv) => {
-          const last = conv.messages[conv.messages.length - 1];
+          const last = conv.messages[conv.messages.length - 1] as any;
           const active = conv.id === activeConversationId;
+          const isFromMe = last?.senderId === 'me';
+          const isRead = Boolean(
+            last?.isRead ?? last?.is_read ?? last?.readAt ?? last?.read_at ?? (conv.unread === 0 && isFromMe)
+          );
+          const isDelivered = Boolean(
+            last?.isDelivered ?? last?.is_delivered ?? true
+          );
+
           return (
             <button
               key={conv.id}
@@ -68,13 +77,22 @@ export default function ChatList({
               <Avatar src={conv.user?.avatar} online={conv.user?.isOnline} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-bold text-white">{conv.user?.name || 'مستخدم وِصل'}</p>
-                <p
-                  className={`truncate text-xs ${
-                    last?.senderId === 'me' ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                >
-                  {last ? `${last.senderId === 'me' ? 'أنت: ' : ''}${last.text}` : 'ابدأ المحادثة الآن'}
-                </p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {last && isFromMe && (
+                    <MessageReadReceipt
+                      isFromMe={isFromMe}
+                      isRead={isRead}
+                      isDelivered={isDelivered}
+                    />
+                  )}
+                  <p
+                    className={`truncate text-xs ${
+                      isFromMe ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {last ? `${isFromMe ? 'أنت: ' : ''}${last.text}` : 'ابدأ المحادثة الآن'}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-col items-end gap-1">
                 <span className="text-[10px] text-slate-500">{last?.createdAt ?? ''}</span>
