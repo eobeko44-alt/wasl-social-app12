@@ -29,8 +29,6 @@ import {
   Settings,
   Camera,
   ChevronDown,
-  CheckSquare,
-  Square,
   Eye,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
@@ -41,6 +39,7 @@ export interface StoryItem {
   id: string;
   title: string;
   image?: string;
+  mediaType?: 'image' | 'video';
   badgeCount?: number;
   isCreate?: boolean;
   isMusic?: boolean;
@@ -179,12 +178,34 @@ const SWATCH_COLORS: Record<string, string> = {
   light: 'bg-white',
 };
 
+const TEXT_STORY_THEMES: {
+  id: 'blue' | 'orange' | 'red' | 'coral' | 'mint' | 'magenta' | 'dark' | 'indigo';
+  bgClass: string;
+  swatchClass: string;
+}[] = [
+  { id: 'blue', bgClass: 'bg-[#4A89DC]', swatchClass: 'bg-[#4A89DC]' },
+  { id: 'orange', bgClass: 'bg-[#F39C12]', swatchClass: 'bg-[#F39C12]' },
+  { id: 'red', bgClass: 'bg-[#E74C3C]', swatchClass: 'bg-[#E74C3C]' },
+  { id: 'coral', bgClass: 'bg-gradient-to-br from-rose-400 to-amber-400', swatchClass: 'bg-gradient-to-tr from-rose-400 to-amber-400' },
+  { id: 'mint', bgClass: 'bg-gradient-to-br from-emerald-400 to-sky-400', swatchClass: 'bg-gradient-to-tr from-emerald-400 to-sky-400' },
+  { id: 'magenta', bgClass: 'bg-[#E040FB]', swatchClass: 'bg-[#E040FB]' },
+  { id: 'dark', bgClass: 'bg-[#121417]', swatchClass: 'bg-[#121417] border border-white/30' },
+  { id: 'indigo', bgClass: 'bg-gradient-to-br from-indigo-600 to-rose-500', swatchClass: 'bg-gradient-to-tr from-indigo-600 to-rose-500' },
+];
+
 const STORY_BG_STYLES: Record<string, string> = {
+  blue: 'from-[#4A89DC] to-[#357ABD]',
+  orange: 'from-[#F39C12] to-[#E67E22]',
+  red: 'from-[#E74C3C] to-[#C0392B]',
+  coral: 'from-rose-400 to-amber-400',
+  mint: 'from-emerald-400 to-sky-400',
+  magenta: 'from-fuchsia-500 to-purple-600',
+  dark: 'from-slate-900 via-slate-950 to-black',
+  indigo: 'from-indigo-600 to-rose-500',
   sunset: 'from-amber-500 via-orange-500 to-pink-600',
   violet: 'from-purple-600 via-indigo-600 to-blue-700',
   berry: 'from-pink-600 via-rose-600 to-purple-700',
   neon: 'from-cyan-600 via-teal-600 to-purple-700',
-  dark: 'from-slate-900 via-slate-950 to-black',
 };
 
 function isValidAvatarUrl(url?: string | null): boolean {
@@ -427,7 +448,6 @@ export function WaslHeaderBar({
   const [overrideName, setOverrideName] = useState<string>('');
   const [lastNameChangedAt, setLastNameChangedAt] = useState<number | null>(null);
 
-  // القصص السحابية وحالة المشاهدات
   const [cloudStories, setCloudStories] = useState<StoryItem[]>([]);
   const [viewingStory, setViewingStory] = useState<StoryItem | null>(null);
   const [storyViewsCount, setStoryViewsCount] = useState<number>(0);
@@ -477,20 +497,25 @@ export function WaslHeaderBar({
         .limit(25);
 
       if (!error && Array.isArray(data)) {
-        const mapped: StoryItem[] = data.map((row: any) => ({
-          id: String(row.id),
-          title:
-            row.type === 'music'
-              ? row.music_title || row.content || 'موسيقى'
-              : row.type === 'text'
-                ? (row.content || 'قصة نصية').slice(0, 18)
-                : row.author_name || 'قصة',
-          image: isValidAvatarUrl(row.media_url) ? String(row.media_url) : undefined,
-          storyType: row.type,
-          content: row.content || '',
-          musicTitle: row.music_title || '',
-          themeId: row.theme_id || 'sunset',
-        }));
+        const mapped: StoryItem[] = data.map((row: any) => {
+          const mUrl = isValidAvatarUrl(row.media_url) ? String(row.media_url) : undefined;
+          const isVid = Boolean(mUrl && /\.(mp4|webm|mov)(\?|$)/i.test(mUrl));
+          return {
+            id: String(row.id),
+            title:
+              row.type === 'music'
+                ? row.music_title || row.content || 'موسيقى'
+                : row.type === 'text'
+                  ? (row.content || 'قصة نصية').slice(0, 18)
+                  : row.author_name || 'قصة',
+            image: mUrl,
+            mediaType: isVid ? 'video' : 'image',
+            storyType: row.type,
+            content: row.content || '',
+            musicTitle: row.music_title || '',
+            themeId: row.theme_id || 'blue',
+          };
+        });
         setCloudStories(mapped);
       }
     } catch {
@@ -895,18 +920,20 @@ export function WaslHeaderBar({
   };
 
   // =========================================================
-  // شاشة «قصة جديدة» المستقلة: نص (Aa) / موسيقى / كاميرا + معرض
+  // شاشة «قصة جديدة» + شاشة قصة النص الكاملة (Full Screen)
   // =========================================================
   const [newStoryScreenOpen, setNewStoryScreenOpen] = useState(false);
+  const [fullTextStoryOpen, setFullTextStoryOpen] = useState(false);
   const [storyMode, setStoryMode] = useState<'gallery' | 'text' | 'music' | 'camera'>('gallery');
   const [storyText, setStoryText] = useState('');
-  const [storyBgTheme, setStoryBgTheme] = useState<'sunset' | 'violet' | 'berry' | 'neon' | 'dark'>('sunset');
+  const [textStoryColorId, setTextStoryColorId] = useState<
+    'blue' | 'orange' | 'red' | 'coral' | 'mint' | 'magenta' | 'dark' | 'indigo'
+  >('blue');
   const [storyMusicTitle, setStoryMusicTitle] = useState('');
   const [storyImageData, setStoryImageData] = useState<string>('');
+  const [storyMediaKind, setStoryMediaKind] = useState<'image' | 'video'>('image');
   const [storySelectedFile, setStorySelectedFile] = useState<File | null>(null);
   const [galleryFolder, setGalleryFolder] = useState<'كاميرا' | 'جميع الوسائط' | 'المفضلة'>('كاميرا');
-  const [multiSelectMode, setMultiSelectMode] = useState(false);
-  const [selectedMediaIndices, setSelectedMediaIndices] = useState<number[]>([]);
   const [publishingStory, setPublishingStory] = useState(false);
   const [storyNotice, setStoryNotice] = useState('');
 
@@ -915,6 +942,10 @@ export function WaslHeaderBar({
 
   const openNewStoryScreen = (initialMode: 'gallery' | 'text' | 'music' | 'camera' = 'gallery') => {
     setStoryNotice('');
+    if (initialMode === 'text') {
+      setFullTextStoryOpen(true);
+      return;
+    }
     setStoryMode(initialMode);
     setNewStoryScreenOpen(true);
     if (initialMode === 'camera') {
@@ -928,11 +959,11 @@ export function WaslHeaderBar({
     setStoryText('');
     setStoryMusicTitle('');
     setStoryImageData('');
+    setStoryMediaKind('image');
     setStorySelectedFile(null);
-    setMultiSelectMode(false);
-    setSelectedMediaIndices([]);
     setStoryNotice('');
     setStoryMode('gallery');
+    setFullTextStoryOpen(false);
     if (storyGalleryInputRef.current) storyGalleryInputRef.current.value = '';
     if (storyCameraInputRef.current) storyCameraInputRef.current.value = '';
     setNewStoryScreenOpen(false);
@@ -942,14 +973,12 @@ export function WaslHeaderBar({
     const file = e.target.files?.[0];
     if (!file) return;
     setStorySelectedFile(file);
+    const isVideo = file.type.startsWith('video/');
+    setStoryMediaKind(isVideo ? 'video' : 'image');
     setStoryMode(fromCamera ? 'camera' : 'media');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setStoryImageData(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+
+    const objectUrl = URL.createObjectURL(file);
+    setStoryImageData(objectUrl);
   };
 
   const uploadStoryMediaToStorage = async (file: File, fallbackUrl: string): Promise<string> => {
@@ -968,23 +997,35 @@ export function WaslHeaderBar({
     }
   };
 
-  const handlePublishStory = async () => {
+  const handlePublishStory = async (forcedType?: 'text' | 'music' | 'camera' | 'media') => {
     if (publishingStory) return;
 
     const cleanText = storyText.trim();
     const cleanMusic = storyMusicTitle.trim();
+    const resolvedType: 'text' | 'music' | 'camera' | 'media' =
+      forcedType ||
+      (storyMode === 'text'
+        ? 'text'
+        : storyMode === 'music'
+          ? 'music'
+          : storyMode === 'camera'
+            ? 'camera'
+            : 'media');
 
-    // التحقق المستقل لكل نوع بدون إجبار صورة مع النص أو نص مع الصورة
-    if (storyMode === 'text' && !cleanText) {
+    if (resolvedType === 'text' && !cleanText) {
       setStoryNotice('اكتب نص القصة أولاً');
       return;
     }
-    if (storyMode === 'music' && !cleanMusic && !cleanText) {
-      setStoryNotice('اكتب اسم الأغنية أو الفنان أولاً');
+    if (resolvedType === 'music' && !cleanMusic && !cleanText) {
+      setStoryNotice('اكتب اسم الأغنية أو المقطع الموسيقي أولاً');
       return;
     }
-    if ((storyMode === 'camera' || storyMode === 'media' || storyMode === 'gallery') && !storyImageData && !cleanText) {
-      setStoryNotice('اختر صورة من المعرض أو التقط صورة أو اكتب نصاً');
+    if (
+      (resolvedType === 'camera' || resolvedType === 'media') &&
+      !storyImageData &&
+      !cleanText
+    ) {
+      setStoryNotice('اختر صورة أو فيديو من جهازك أولاً');
       return;
     }
 
@@ -997,16 +1038,8 @@ export function WaslHeaderBar({
         finalMediaUrl = await uploadStoryMediaToStorage(storySelectedFile, storyImageData);
       }
 
-      const resolvedType: 'text' | 'music' | 'camera' | 'media' =
-        storyMode === 'text'
-          ? 'text'
-          : storyMode === 'music'
-            ? 'music'
-            : storyMode === 'camera'
-              ? 'camera'
-              : 'media';
-
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const chosenTheme = resolvedType === 'text' ? textStoryColorId : 'blue';
 
       const { data: inserted } = await supabase
         .from('stories')
@@ -1018,7 +1051,7 @@ export function WaslHeaderBar({
           content: resolvedType === 'text' ? cleanText : cleanText || null,
           media_url: resolvedType === 'text' || resolvedType === 'music' ? null : finalMediaUrl || null,
           music_title: resolvedType === 'music' ? cleanMusic || cleanText : null,
-          theme_id: storyBgTheme,
+          theme_id: chosenTheme,
           expires_at: expiresAt,
         })
         .select('id')
@@ -1033,10 +1066,11 @@ export function WaslHeaderBar({
               ? cleanText.slice(0, 18)
               : effectiveName,
         image: resolvedType === 'text' || resolvedType === 'music' ? undefined : finalMediaUrl,
+        mediaType: storyMediaKind,
         storyType: resolvedType,
         content: cleanText,
         musicTitle: cleanMusic,
-        themeId: storyBgTheme,
+        themeId: chosenTheme,
       };
 
       setCloudStories((prev) => [createdStory, ...prev]);
@@ -1067,7 +1101,6 @@ export function WaslHeaderBar({
     onSelectStory?.(story);
     setViewingStory(story);
 
-    // تسجيل مشاهدة في status_views وجلب العدد والأسماء
     try {
       if (!story.id.startsWith('story-')) {
         await supabase.from('status_views').upsert(
@@ -1498,9 +1531,11 @@ export function WaslHeaderBar({
     ...cloudStories.filter((cs) => !stories.some((s) => s.id === cs.id)),
   ];
 
+  const activeTextStoryTheme =
+    TEXT_STORY_THEMES.find((t) => t.id === textStoryColorId) || TEXT_STORY_THEMES[0];
+
   return (
     <div dir="rtl" className="w-full bg-[#0A0F1C] text-slate-100 select-none">
-      {/* مدخلات معرض الصور والفيديوهات والكاميرا للقصص */}
       <input
         ref={storyGalleryInputRef}
         type="file"
@@ -1870,7 +1905,7 @@ export function WaslHeaderBar({
                 );
               }
 
-              const bgClass = STORY_BG_STYLES[story.themeId || 'sunset'] || STORY_BG_STYLES.sunset;
+              const bgClass = STORY_BG_STYLES[story.themeId || 'blue'] || STORY_BG_STYLES.blue;
 
               return (
                 <button
@@ -1879,14 +1914,23 @@ export function WaslHeaderBar({
                   onClick={() => void handleOpenStoryViewer(story)}
                   className={`relative flex h-40 w-28 shrink-0 flex-col justify-end overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br ${bgClass} text-right`}
                 >
-                  {story.image && (
-                    <img
+                  {story.image && story.mediaType === 'video' ? (
+                    <video
                       src={story.image}
-                      alt={story.title}
-                      loading="lazy"
-                      decoding="async"
+                      muted
+                      playsInline
                       className="absolute inset-0 h-full w-full object-cover"
                     />
+                  ) : (
+                    story.image && (
+                      <img
+                        src={story.image}
+                        alt={story.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="absolute inset-0 h-full w-full object-cover"
+                      />
+                    )
                   )}
                   {!story.image && story.storyType === 'text' && story.content && (
                     <span className="my-auto px-2 text-center text-xs font-extrabold text-white line-clamp-4">
@@ -1910,281 +1954,301 @@ export function WaslHeaderBar({
       )}
 
       {/* =========================================================
-          شاشة «قصة جديدة» الكاملة: (X) + قصة جديدة + (⚙️)
-          + أزرار «نص» (Aa) / «موسيقى» / «كاميرا» + المعرض
+          شاشة قصة النص الكاملة (Full Screen) عند الضغط على «نص» Aa
          ========================================================= */}
-      {newStoryScreenOpen && (
+      {fullTextStoryOpen && (
         <div
           dir="rtl"
-          className="fixed inset-0 z-[65] flex flex-col bg-[#0F1115] text-white overflow-y-auto"
+          className={`fixed inset-0 z-[75] flex flex-col justify-between ${activeTextStoryTheme.bgClass} text-white`}
         >
-          {/* الشريط العلوي */}
-          <div className="sticky top-0 z-20 flex items-center justify-between border-b border-white/10 bg-[#181A20] px-4 py-3">
+          {/* شريط علوي: X للإغلاق و ⚙️ للإعدادات */}
+          <div className="flex items-center justify-between px-4 pt-4 pb-2">
             <button
               type="button"
-              onClick={resetNewStoryScreen}
+              onClick={() => setFullTextStoryOpen(false)}
               aria-label="إغلاق"
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-slate-200 hover:bg-white/10"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-black/20 text-white hover:bg-black/35"
             >
-              <X size={20} />
+              <X size={22} />
             </button>
-
-            <h2 className="text-sm font-black text-white">قصة جديدة</h2>
 
             <button
               type="button"
               onClick={() => {
-                resetNewStoryScreen();
+                setFullTextStoryOpen(false);
+                setNewStoryScreenOpen(false);
                 setSettingsSearch('');
                 setSettingsScreenOpen(true);
               }}
-              aria-label="إعدادات القصة"
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-slate-200 hover:bg-white/10"
+              aria-label="الإعدادات"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-black/20 text-white hover:bg-black/35"
             >
-              <Settings size={19} />
-            </button>
-          </div>
-
-          {/* صف الأزرار الثلاثة المستقلة: نص (Aa) / موسيقى / كاميرا */}
-          <div className="grid grid-cols-3 gap-2.5 px-4 pt-3.5 pb-2">
-            <button
-              type="button"
-              onClick={() => {
-                setStoryNotice('');
-                setStoryMode('text');
-              }}
-              className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3.5 transition ${
-                storyMode === 'text'
-                  ? 'border-cyan-400 bg-cyan-500/15 text-cyan-300'
-                  : 'border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630]'
-              }`}
-            >
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-sm font-black text-white">
-                Aa
-              </span>
-              <span className="text-xs font-extrabold">نص</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setStoryNotice('');
-                setStoryMode('music');
-              }}
-              className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3.5 transition ${
-                storyMode === 'music'
-                  ? 'border-pink-400 bg-pink-500/15 text-pink-300'
-                  : 'border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630]'
-              }`}
-            >
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-pink-400">
-                <Music size={18} />
-              </span>
-              <span className="text-xs font-extrabold">موسيقى</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setStoryNotice('');
-                setStoryMode('camera');
-                storyCameraInputRef.current?.click();
-              }}
-              className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3.5 transition ${
-                storyMode === 'camera'
-                  ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
-                  : 'border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630]'
-              }`}
-            >
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-emerald-400">
-                <Camera size={18} />
-              </span>
-              <span className="text-xs font-extrabold">كاميرا</span>
+              <Settings size={20} />
             </button>
           </div>
 
           {storyNotice && (
-            <div className="mx-4 mt-1 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 text-center text-xs font-bold text-amber-200">
+            <div className="mx-4 rounded-xl bg-black/45 px-3 py-2 text-center text-xs font-bold text-white">
               {storyNotice}
             </div>
           )}
 
-          {/* وضع النص المستقل (بدون إجبار صورة) */}
-          {storyMode === 'text' && (
-            <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-4 space-y-3">
-              <div
-                className={`rounded-2xl bg-gradient-to-br ${
-                  STORY_BG_STYLES[storyBgTheme]
-                } p-5 min-h-[160px] flex items-center justify-center`}
-              >
-                <textarea
-                  rows={4}
-                  value={storyText}
-                  onChange={(e) => setStoryText(e.target.value)}
-                  placeholder="اكتب نص قصتك هنا..."
-                  className="w-full resize-none bg-transparent text-center text-base font-extrabold text-white placeholder:text-white/70 outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-400">لون الخلفية:</span>
-                <div className="flex items-center gap-2">
-                  {(['sunset', 'violet', 'berry', 'neon', 'dark'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setStoryBgTheme(t)}
-                      aria-label={t}
-                      className={`h-6 w-6 rounded-full bg-gradient-to-tr ${
-                        STORY_BG_STYLES[t]
-                      } ${storyBgTheme === t ? 'ring-2 ring-white scale-110' : 'opacity-80'}`}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* وضع الموسيقى المستقل */}
-          {storyMode === 'music' && (
-            <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-4 space-y-3">
-              <div className="rounded-2xl bg-gradient-to-br from-pink-600/40 via-purple-700/40 to-cyan-600/30 border border-white/10 p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-pink-300">
-                  <Music size={16} />
-                  <span>قصة موسيقية</span>
-                </div>
-                <input
-                  type="text"
-                  value={storyMusicTitle}
-                  onChange={(e) => setStoryMusicTitle(e.target.value)}
-                  placeholder="اكتب اسم الأغنية أو المقطع الموسيقي..."
-                  className="w-full rounded-xl bg-black/40 border border-white/15 px-3.5 py-2.5 text-xs font-bold text-white placeholder:text-slate-400 outline-none"
-                />
-                <input
-                  type="text"
-                  value={storyText}
-                  onChange={(e) => setStoryText(e.target.value)}
-                  placeholder="تعليق قصير اختياري مع الموسيقى..."
-                  className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-slate-400 outline-none"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* معاينة الوسائط المختارة من المعرض أو الكاميرا (بدون إجبار نص) */}
-          {storyImageData && storyMode !== 'text' && storyMode !== 'music' && (
-            <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-3 space-y-2.5">
-              <div className="relative overflow-hidden rounded-xl border border-white/10 bg-black">
-                <img
-                  src={storyImageData}
-                  alt="معاينة القصة"
-                  className="max-h-56 w-full object-cover"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStoryImageData('');
-                    setStorySelectedFile(null);
-                  }}
-                  className="absolute top-2 left-2 rounded-lg bg-black/75 px-2.5 py-1 text-[11px] font-bold text-rose-300"
-                >
-                  إزالة
-                </button>
-              </div>
-              <input
-                type="text"
-                value={storyText}
-                onChange={(e) => setStoryText(e.target.value)}
-                placeholder="إضافة نص اختياري على الصورة..."
-                className="w-full rounded-xl bg-[#242730] border border-white/10 px-3 py-2 text-xs text-white placeholder:text-slate-400 outline-none"
-              />
-            </div>
-          )}
-
-          {/* شريط التحكم بالمعرض: «كاميرا ⌄» و «تحديد عدة عناصر» */}
-          <div className="flex items-center justify-between px-4 py-2.5 border-y border-white/10 bg-[#14171D]">
-            <button
-              type="button"
-              onClick={() => {
-                const order: ('كاميرا' | 'جميع الوسائط' | 'المفضلة')[] = [
-                  'كاميرا',
-                  'جميع الوسائط',
-                  'المفضلة',
-                ];
-                const next = order[(order.indexOf(galleryFolder) + 1) % order.length];
-                setGalleryFolder(next);
+          {/* مساحة الكتابة في المنتصف */}
+          <div className="my-auto px-6">
+            <textarea
+              rows={4}
+              autoFocus
+              value={storyText}
+              onChange={(e) => {
+                setStoryNotice('');
+                setStoryText(e.target.value);
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white"
-            >
-              <span>{galleryFolder}</span>
-              <ChevronDown size={15} className="text-slate-400" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMultiSelectMode((prev) => !prev);
-                setSelectedMediaIndices([]);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
-                multiSelectMode
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-                  : 'bg-[#222630] text-slate-200'
-              }`}
-            >
-              {multiSelectMode ? <CheckSquare size={14} /> : <Square size={14} />}
-              <span>تحديد عدة عناصر</span>
-            </button>
+              placeholder="ابدأ الكتابة"
+              className="w-full resize-none bg-transparent text-center text-2xl font-extrabold text-white placeholder:text-white/85 outline-none"
+            />
           </div>
 
-          {/* شبكة المعرض لفتح ملفات الجهاز بسرعة */}
-          <div className="flex-1 px-4 py-3">
-            <div className="grid grid-cols-3 gap-2">
+          {/* شريط الألوان وزر «مشاركة الآن» */}
+          <div className="space-y-3 pb-4">
+            <div className="flex items-center gap-2.5 overflow-x-auto px-4 py-1">
+              {TEXT_STORY_THEMES.map((item) => {
+                const selected = textStoryColorId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTextStoryColorId(item.id)}
+                    aria-label={item.id}
+                    className={`h-8 w-8 shrink-0 rounded-full ${item.swatchClass} ${
+                      selected ? 'ring-2 ring-white scale-110' : 'opacity-90'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="px-4 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => void handlePublishStory('text')}
+                disabled={publishingStory}
+                className="rounded-lg bg-white/25 hover:bg-white/35 px-4 py-2 text-xs font-extrabold text-white"
+              >
+                {publishingStory ? 'جاري النشر...' : 'مشاركة الآن ▸'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
+          شاشة «قصة جديدة» الكاملة بدون مربعات وهمية فارغة
+         ========================================================= */}
+      {newStoryScreenOpen && !fullTextStoryOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[65] flex flex-col justify-between bg-[#0F1115] text-white overflow-y-auto"
+        >
+          <div>
+            {/* الشريط العلوي */}
+            <div className="sticky top-0 z-20 flex items-center justify-between border-b border-white/10 bg-[#181A20] px-4 py-3">
+              <button
+                type="button"
+                onClick={resetNewStoryScreen}
+                aria-label="إغلاق"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-slate-200 hover:bg-white/10"
+              >
+                <X size={20} />
+              </button>
+
+              <h2 className="text-sm font-black text-white">قصة جديدة</h2>
+
+              <button
+                type="button"
+                onClick={() => {
+                  resetNewStoryScreen();
+                  setSettingsSearch('');
+                  setSettingsScreenOpen(true);
+                }}
+                aria-label="إعدادات القصة"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-slate-200 hover:bg-white/10"
+              >
+                <Settings size={19} />
+              </button>
+            </div>
+
+            {/* صف الأزرار الثلاثة المستقلة: نص (Aa) / موسيقى / كاميرا */}
+            <div className="grid grid-cols-3 gap-2.5 px-4 pt-3.5 pb-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setStoryNotice('');
+                  setStoryMode('text');
+                  setFullTextStoryOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630] py-3.5 transition"
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-sm font-black text-white">
+                  Aa
+                </span>
+                <span className="text-xs font-extrabold">نص</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStoryNotice('');
+                  setStoryMode('music');
+                }}
+                className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3.5 transition ${
+                  storyMode === 'music'
+                    ? 'border-pink-400 bg-pink-500/15 text-pink-300'
+                    : 'border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630]'
+                }`}
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-pink-400">
+                  <Music size={18} />
+                </span>
+                <span className="text-xs font-extrabold">موسيقى</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStoryNotice('');
+                  setStoryMode('camera');
+                  storyCameraInputRef.current?.click();
+                }}
+                className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3.5 transition ${
+                  storyMode === 'camera'
+                    ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/10 bg-[#1A1D24] text-slate-200 hover:bg-[#222630]'
+                }`}
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2A2E39] text-emerald-400">
+                  <Camera size={18} />
+                </span>
+                <span className="text-xs font-extrabold">كاميرا</span>
+              </button>
+            </div>
+
+            {storyNotice && (
+              <div className="mx-4 mt-1 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 text-center text-xs font-bold text-amber-200">
+                {storyNotice}
+              </div>
+            )}
+
+            {/* وضع الموسيقى المستقل */}
+            {storyMode === 'music' && (
+              <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-4 space-y-3">
+                <div className="rounded-2xl bg-gradient-to-br from-pink-600/40 via-purple-700/40 to-cyan-600/30 border border-white/10 p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-pink-300">
+                    <Music size={16} />
+                    <span>قصة موسيقية</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={storyMusicTitle}
+                    onChange={(e) => setStoryMusicTitle(e.target.value)}
+                    placeholder="اكتب اسم الأغنية أو المقطع الموسيقي..."
+                    className="w-full rounded-xl bg-black/40 border border-white/15 px-3.5 py-2.5 text-xs font-bold text-white placeholder:text-slate-400 outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={storyText}
+                    onChange={(e) => setStoryText(e.target.value)}
+                    placeholder="تعليق قصير اختياري مع الموسيقى..."
+                    className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-slate-400 outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* معاينة الوسائط المختارة من الجهاز (صورة أو فيديو) */}
+            {storyImageData && storyMode !== 'music' && (
+              <div className="mx-4 my-2 rounded-2xl border border-white/10 bg-[#181A20] p-3 space-y-2.5">
+                <div className="relative overflow-hidden rounded-xl border border-white/10 bg-black">
+                  {storyMediaKind === 'video' ? (
+                    <video
+                      src={storyImageData}
+                      controls
+                      playsInline
+                      className="max-h-60 w-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={storyImageData}
+                      alt="معاينة القصة"
+                      className="max-h-60 w-full object-cover"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoryImageData('');
+                      setStorySelectedFile(null);
+                    }}
+                    className="absolute top-2 left-2 rounded-lg bg-black/75 px-2.5 py-1 text-[11px] font-bold text-rose-300"
+                  >
+                    إزالة
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={storyText}
+                  onChange={(e) => setStoryText(e.target.value)}
+                  placeholder="إضافة نص اختياري..."
+                  className="w-full rounded-xl bg-[#242730] border border-white/10 px-3 py-2 text-xs text-white placeholder:text-slate-400 outline-none"
+                />
+              </div>
+            )}
+
+            {/* شريط التحكم بالمعرض */}
+            <div className="flex items-center justify-between px-4 py-2.5 mt-1 border-y border-white/10 bg-[#14171D]">
+              <button
+                type="button"
+                onClick={() => {
+                  const order: ('كاميرا' | 'جميع الوسائط' | 'المفضلة')[] = [
+                    'كاميرا',
+                    'جميع الوسائط',
+                    'المفضلة',
+                  ];
+                  const next = order[(order.indexOf(galleryFolder) + 1) % order.length];
+                  setGalleryFolder(next);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white"
+              >
+                <span>{galleryFolder}</span>
+                <ChevronDown size={15} className="text-slate-400" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => storyGalleryInputRef.current?.click()}
-                className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-cyan-500/40 bg-[#181C24] text-cyan-300 hover:bg-[#1E2430]"
+                className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 px-3 py-1 text-xs font-bold text-cyan-300"
               >
-                <ImageIcon size={24} />
-                <span className="text-[11px] font-extrabold">اختيار من الجهاز</span>
+                <ImageIcon size={14} />
+                <span>فتح معرض الجهاز</span>
               </button>
+            </div>
 
-              {[0, 1, 2, 3, 4].map((slotIdx) => {
-                const isSelected = selectedMediaIndices.includes(slotIdx);
-                return (
-                  <button
-                    key={slotIdx}
-                    type="button"
-                    onClick={() => {
-                      if (multiSelectMode) {
-                        setSelectedMediaIndices((prev) =>
-                          prev.includes(slotIdx)
-                            ? prev.filter((i) => i !== slotIdx)
-                            : [...prev, slotIdx]
-                        );
-                      } else {
-                        storyGalleryInputRef.current?.click();
-                      }
-                    }}
-                    className={`relative flex aspect-square items-center justify-center rounded-xl border bg-[#161920] text-slate-500 hover:bg-[#1D212B] ${
-                      isSelected ? 'border-cyan-400 ring-2 ring-cyan-400/50' : 'border-white/5'
-                    }`}
-                  >
-                    <ImageIcon size={20} />
-                    {multiSelectMode && (
-                      <span
-                        className={`absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-black ${
-                          isSelected
-                            ? 'bg-cyan-500 text-slate-950'
-                            : 'bg-black/60 text-slate-300 border border-white/20'
-                        }`}
-                      >
-                        {isSelected ? '✓' : ''}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+            {/* بطاقة مباشرة لاختيار صورة أو فيديو من جهازك بدون مربعات وهمية فارغة */}
+            <div className="px-4 py-4">
+              <button
+                type="button"
+                onClick={() => storyGalleryInputRef.current?.click()}
+                className="w-full rounded-2xl border border-dashed border-white/20 bg-[#161920] hover:bg-[#1C2029] px-4 py-8 flex flex-col items-center justify-center gap-2.5 text-center transition"
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-cyan-500/15 text-cyan-300">
+                  <ImageIcon size={24} />
+                </div>
+                <p className="text-xs font-extrabold text-white">
+                  اختر صورة أو فيديو من جهازك
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  يفتح استوديو جهازك مباشرة لاختيار ملف حقيقي وعرضه هنا
+                </p>
+              </button>
             </div>
           </div>
 
@@ -2226,7 +2290,15 @@ export function WaslHeaderBar({
           </div>
 
           <div className="my-auto flex flex-col items-center justify-center">
-            {viewingStory.image ? (
+            {viewingStory.image && viewingStory.mediaType === 'video' ? (
+              <video
+                src={viewingStory.image}
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[65vh] w-full max-w-md rounded-2xl"
+              />
+            ) : viewingStory.image ? (
               <img
                 src={viewingStory.image}
                 alt={viewingStory.title}
@@ -2235,7 +2307,7 @@ export function WaslHeaderBar({
             ) : (
               <div
                 className={`w-full max-w-md rounded-3xl bg-gradient-to-br ${
-                  STORY_BG_STYLES[viewingStory.themeId || 'sunset'] || STORY_BG_STYLES.sunset
+                  STORY_BG_STYLES[viewingStory.themeId || 'blue'] || STORY_BG_STYLES.blue
                 } p-8 text-center min-h-[240px] flex flex-col items-center justify-center gap-3`}
               >
                 {viewingStory.storyType === 'music' && <Music size={32} />}
