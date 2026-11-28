@@ -104,6 +104,7 @@ interface SwitchedAccountPayload {
 }
 
 const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+const FRIENDS_CACHE_KEY = 'wasl_friends_cache_v1';
 
 const VERIFIED_FOUNDER_IDS = new Set<string>([
   '9925c38d-c91d-47b6-9da2-f9042d4142d4',
@@ -279,13 +280,30 @@ function readActiveSwitchedAccount(): SwitchedAccountPayload | null {
     return {
       id: String(parsed.id),
       name: String(parsed.name),
-      avatar: typeof parsed.avatar === 'string' && parsed.avatar.trim() ? parsed.avatar.trim() : undefined,
-      cover: typeof parsed.cover === 'string' && parsed.cover.trim() ? parsed.cover.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+      cover:
+        typeof parsed.cover === 'string' && parsed.cover.trim()
+          ? parsed.cover.trim()
+          : undefined,
       bio: typeof parsed.bio === 'string' ? parsed.bio : undefined,
       city: typeof parsed.city === 'string' ? parsed.city : undefined,
     };
   } catch {
     return null;
+  }
+}
+
+function readCachedFriends(): Array<Record<string, any>> {
+  try {
+    const raw = localStorage.getItem(FRIENDS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 
@@ -379,7 +397,7 @@ function loadLocalSnapshot(uid: string): Partial<PersistedProfileData> {
 
 async function saveAllPersistence(uid: string, data: PersistedProfileData): Promise<void> {
   if (!uid) return;
-  const { posts, avatarImage, coverImage, ...metaOnly } = data;
+  const { posts, ...metaOnly } = data;
   try {
     localStorage.setItem(scopedKey(uid, 'meta'), JSON.stringify(metaOnly));
   } catch {
@@ -409,11 +427,27 @@ function readRawFileAsDataUrl(file: File): Promise<string> {
 export default function ProfileTab() {
   const store = useAppStore() as Record<string, any>;
   const profile = store.profile || {};
-  const friends: Array<Record<string, any>> = Array.isArray(store.friends)
+  const storeFriends: Array<Record<string, any>> = Array.isArray(store.friends)
     ? store.friends
     : Array.isArray(store.contacts)
       ? store.contacts
       : [];
+
+  const [extraFriends, setExtraFriends] = useState<Array<Record<string, any>>>(() =>
+    readCachedFriends()
+  );
+
+  const friends: Array<Record<string, any>> = (() => {
+    const map = new Map<string, Record<string, any>>();
+    for (const f of [...storeFriends, ...extraFriends]) {
+      if (!f || typeof f !== 'object') continue;
+      const key = String(f.id || f.userId || f.name || f.full_name || '');
+      if (key && !map.has(key)) {
+        map.set(key, f);
+      }
+    }
+    return Array.from(map.values());
+  })();
 
   const [currentUid, setCurrentUid] = useState<string>('');
   const [currentEmail, setCurrentEmail] = useState<string>('');
@@ -480,6 +514,36 @@ export default function ProfileTab() {
       setStatusMessage((prev) => (prev === msg ? '' : prev));
     }, 2400);
   };
+
+  useEffect(() => {
+    const syncFriendsEvent = (e: Event) => {
+      const ce = e as CustomEvent<Record<string, any>>;
+      if (ce?.detail && typeof ce.detail === 'object') {
+        if (Array.isArray(ce.detail.friends)) {
+          setExtraFriends(ce.detail.friends);
+        } else if (ce.detail.name || ce.detail.full_name) {
+          setExtraFriends((prev) => {
+            const next = [ce.detail, ...prev];
+            try {
+              localStorage.setItem(FRIENDS_CACHE_KEY, JSON.stringify(next.slice(0, 100)));
+            } catch {
+              // تجاهل
+            }
+            return next;
+          });
+        }
+      } else {
+        setExtraFriends(readCachedFriends());
+      }
+    };
+
+    window.addEventListener('wasl:friend-added', syncFriendsEvent);
+    window.addEventListener('wasl:friends-updated', syncFriendsEvent);
+    return () => {
+      window.removeEventListener('wasl:friend-added', syncFriendsEvent);
+      window.removeEventListener('wasl:friends-updated', syncFriendsEvent);
+    };
+  }, []);
 
   const resetLocalViewForNewUser = (
     fallbackTitle: string,
@@ -1345,6 +1409,25 @@ export default function ProfileTab() {
     );
     setAdModalPostId(null);
     notifyUser('تم تفعيل الإعلان الترويجي للمنشور');
+  };
+
+  const handleOpenFriendChat = (friend: Record<string, any>) => {
+    const fName = String(friend.name || friend.full_name || 'صديق');
+    const payload = {
+      id: String(friend.id || friend.userId || fName),
+      name: fName,
+      avatar: typeof friend.avatar === 'string' ? friend.avatar : undefined,
+      isNewFriend: true,
+    };
+    if (typeof store.setActiveChatFriend === 'function') {
+      store.setActiveChatFriend(payload);
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('wasl:open-chat', { detail: payload }));
+    } catch {
+      // تجاهل
+    }
+    notifyUser(`فتح محادثة ${fName}`);
   };
 
   const activeMenuPost = activityPosts.find((p) => p.id === menuPostId) || null;
@@ -2321,27 +2404,40 @@ export default function ProfileTab() {
                     key={String(friend.id || idx)}
                     className="rounded-xl border border-slate-800 bg-slate-950/75 p-2 text-center space-y-1.5"
                   >
-                    {friend.avatar ? (
-                      <img
-                        src={String(friend.avatar)}
-                        alt={fName}
-                        loading="lazy"
-                        decoding="async"
-                        className="mx-auto h-16 w-16 rounded-xl object-cover"
-                      />
-                    ) : (
-                      <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-xl bg-slate-800/95 border border-purple-500/25">
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                          aria-hidden="true"
-                          className="h-10 w-10 text-slate-400 translate-y-1"
-                        >
-                          <path d="M12 12c2.761 0 5-2.239 5-5s-2.239-5-5-5-5 2.239-5 5 2.239 5 5 5zm0 2.5c-4.418 0-8 2.239-8 5v1.5c0 .552.448 1 1 1h14c.552 0 1-.448 1-1v-1.5c0-2.761-3.582-5-8-5z" />
-                        </svg>
-                      </div>
-                    )}
-                    <p className="truncate text-[11px] font-bold text-white">{fName}</p>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFriendChat(friend)}
+                      className="w-full space-y-1.5 focus:outline-none"
+                    >
+                      {friend.avatar ? (
+                        <img
+                          src={String(friend.avatar)}
+                          alt={fName}
+                          loading="lazy"
+                          decoding="async"
+                          className="mx-auto h-16 w-16 rounded-xl object-cover"
+                        />
+                      ) : (
+                        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-xl bg-slate-800/95 border border-purple-500/25">
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            aria-hidden="true"
+                            className="h-10 w-10 text-slate-400 translate-y-1"
+                          >
+                            <path d="M12 12c2.761 0 5-2.239 5-5s-2.239-5-5-5-5 2.239-5 5 2.239 5 5 5zm0 2.5c-4.418 0-8 2.239-8 5v1.5c0 .552.448 1 1 1h14c.552 0 1-.448 1-1v-1.5c0-2.761-3.582-5-8-5z" />
+                          </svg>
+                        </div>
+                      )}
+                      <p className="truncate text-[11px] font-bold text-white">{fName}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFriendChat(friend)}
+                      className="w-full rounded-lg bg-slate-900 border border-slate-800 py-1 text-[10px] font-bold text-cyan-300 hover:border-cyan-500/40 transition"
+                    >
+                      مراسلة
+                    </button>
                   </div>
                 );
               })}
