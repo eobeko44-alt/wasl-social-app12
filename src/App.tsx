@@ -149,7 +149,10 @@ function readSwitchedAccountFromStorage(): SwitchedAccountDetail | null {
     return {
       id: String(parsed.id),
       name: String(parsed.name).trim(),
-      avatar: typeof parsed.avatar === 'string' && parsed.avatar.trim() ? parsed.avatar.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
     };
   } catch {
     return null;
@@ -203,6 +206,15 @@ export default function App() {
   const openConversation = store.openConversation;
 
   const handleSelectTab = (nextTab: Tab) => {
+    if (nextTab === 'feed' && tab === 'feed') {
+      try {
+        window.dispatchEvent(new CustomEvent('wasl-refresh-feed'));
+      } catch {
+        // تجاهل
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setTab(nextTab);
   };
 
@@ -211,7 +223,9 @@ export default function App() {
       setTab('chats');
       return;
     }
-    openConversation(userId, { userName, avatar });
+    if (typeof openConversation === 'function') {
+      openConversation(userId, { userName, avatar });
+    }
     setTab('chats');
     try {
       window.dispatchEvent(
@@ -223,6 +237,25 @@ export default function App() {
       // تجاهل
     }
   };
+
+  useEffect(() => {
+    const onOpenChatFromProfile = (e: Event) => {
+      const ce = e as CustomEvent<Record<string, any>>;
+      const detail = ce?.detail;
+      if (!detail) return;
+      const targetId = String(detail.id || detail.userId || detail.name || '');
+      const targetName = typeof detail.name === 'string' ? detail.name : detail.userName;
+      const targetAvatar = typeof detail.avatar === 'string' ? detail.avatar : undefined;
+      if (targetId) {
+        handleOpenChatForUser(targetId, targetName, targetAvatar);
+      }
+    };
+
+    window.addEventListener('wasl:open-chat', onOpenChatFromProfile);
+    return () => {
+      window.removeEventListener('wasl:open-chat', onOpenChatFromProfile);
+    };
+  });
 
   const displayName =
     activeUserName ||
@@ -385,7 +418,7 @@ export default function App() {
     setActiveUserName('');
     setActiveUserAvatar('');
     deactivateUser();
-    handleSelectTab('feed');
+    setTab('feed');
     try {
       await supabase.auth.signOut({ scope: 'local' });
     } catch {
@@ -474,7 +507,7 @@ export default function App() {
     setExtraValue('');
     setSelectedTheme('none');
     setComposerOpen(false);
-    handleSelectTab('feed');
+    setTab('feed');
 
     void (async () => {
       setSubmitting(true);
@@ -625,7 +658,7 @@ export default function App() {
       />
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-3 py-4">
-        <TabErrorBoundary onReset={() => handleSelectTab('feed')}>
+        <TabErrorBoundary onReset={() => setTab('feed')}>
           {tab === 'feed' && <FeedTab />}
           {tab === 'chats' && <ChatsTab />}
           {tab === 'contacts' && (
