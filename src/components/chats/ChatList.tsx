@@ -1,8 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Check, CheckCheck, Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
-import { MessageReadReceipt } from '../WaslChatsPresenceBar';
 
 export default function ChatList({
   className = '',
@@ -57,10 +56,11 @@ export default function ChatList({
           const active = conv.id === activeConversationId;
           const isFromMe = last?.senderId === 'me';
           const isRead = Boolean(
-            last?.isRead ?? last?.is_read ?? last?.readAt ?? last?.read_at ?? (conv.unread === 0 && isFromMe)
-          );
-          const isDelivered = Boolean(
-            last?.isDelivered ?? last?.is_delivered ?? true
+            last?.isRead ??
+              last?.is_read ??
+              last?.readAt ??
+              last?.read_at ??
+              (conv.unread === 0 && isFromMe)
           );
 
           return (
@@ -76,14 +76,28 @@ export default function ChatList({
             >
               <Avatar src={conv.user?.avatar} online={conv.user?.isOnline} />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-bold text-white">{conv.user?.name || 'مستخدم وِصل'}</p>
+                <p className="truncate text-sm font-bold text-white">
+                  {conv.user?.name || 'مستخدم وِصل'}
+                </p>
                 <div className="flex items-center gap-1.5 min-w-0">
                   {last && isFromMe && (
-                    <MessageReadReceipt
-                      isFromMe={isFromMe}
-                      isRead={isRead}
-                      isDelivered={isDelivered}
-                    />
+                    isRead ? (
+                      <span
+                        title="تمت القراءة"
+                        aria-label="تمت القراءة"
+                        className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#4599FF] shrink-0"
+                      >
+                        <CheckCheck size={14} className="text-[#4599FF]" />
+                      </span>
+                    ) : (
+                      <span
+                        title="وصلت"
+                        aria-label="وصلت"
+                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-400 shrink-0"
+                      >
+                        <Check size={14} className="text-slate-400" />
+                      </span>
+                    )
                   )}
                   <p
                     className={`truncate text-xs ${
