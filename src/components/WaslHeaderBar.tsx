@@ -30,6 +30,8 @@ import {
   Camera,
   ChevronDown,
   Eye,
+  EyeOff,
+  Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
@@ -74,6 +76,7 @@ interface SwitchableAccount {
   name: string;
   avatar?: string;
   phoneOrEmail?: string;
+  password?: string;
   lastUsedAt: number;
 }
 
@@ -119,6 +122,7 @@ const PRIVACY_STORAGE_KEY = 'wasl_account_is_public_v1';
 const DARK_MODE_STORAGE_KEY = 'wasl_dark_mode_v1';
 const LANG_STORAGE_KEY = 'wasl_lang_v1';
 const SAVED_ACCOUNTS_KEY = 'wasl_saved_accounts_v1';
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 const NAME_COOLDOWN_DAYS = 7;
 const NAME_COOLDOWN_MS = NAME_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 
@@ -352,12 +356,15 @@ function readLocalSavedAccounts(): SwitchableAccount[] {
     return parsed
       .map((item: any, idx: number) => ({
         id: String(item?.id || `acc-${idx}`),
-        name: String(item?.name || 'مستخدم وِصل'),
+        name: String(item?.name || 'مستخدم وِصل').trim() || 'مستخدم وِصل',
         avatar: isValidAvatarUrl(item?.avatar) ? String(item.avatar).trim() : undefined,
         phoneOrEmail:
-          typeof item?.phoneOrEmail === 'string' && item.phoneOrEmail
-            ? item.phoneOrEmail
-            : undefined,
+          typeof item?.phoneOrEmail === 'string' && item.phoneOrEmail.trim()
+            ? item.phoneOrEmail.trim()
+            : typeof item?.emailOrPhone === 'string' && item.emailOrPhone.trim()
+              ? item.emailOrPhone.trim()
+              : undefined,
+        password: typeof item?.password === 'string' ? item.password : undefined,
         lastUsedAt: typeof item?.lastUsedAt === 'number' ? item.lastUsedAt : Date.now(),
       }))
       .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
@@ -368,9 +375,25 @@ function readLocalSavedAccounts(): SwitchableAccount[] {
 
 function writeLocalSavedAccounts(list: SwitchableAccount[]): void {
   try {
-    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list));
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 20)));
   } catch {
     // تجاهل
+  }
+}
+
+function readActiveSwitchedAccount(): { id: string; name: string; avatar?: string } | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.id || !parsed?.name) return null;
+    return {
+      id: String(parsed.id),
+      name: String(parsed.name).trim(),
+      avatar: isValidAvatarUrl(parsed.avatar) ? String(parsed.avatar).trim() : undefined,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -448,16 +471,28 @@ export function WaslHeaderBar({
       return;
     }
     setTabPulse(true);
-    const t = window.setTimeout(() => setTabPulse(false), 300);
+    const t = window.setTimeout(() => setTabPulse(false), 250);
     return () => window.clearTimeout(t);
   }, [activeTab]);
 
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [switchAccountsList, setSwitchAccountsList] = useState<SwitchableAccount[]>([]);
   const [switchManageMode, setSwitchManageMode] = useState(false);
+  const [addAccountFormOpen, setAddAccountFormOpen] = useState(false);
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccIdentifier, setNewAccIdentifier] = useState('');
+  const [newAccPassword, setNewAccPassword] = useState('');
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
 
   const [currentUid, setCurrentUid] = useState<string | null>(null);
-  const [overrideName, setOverrideName] = useState<string>('');
+  const [overrideName, setOverrideName] = useState<string>(() => {
+    const activeSwitched = readActiveSwitchedAccount();
+    return activeSwitched?.name || '';
+  });
+  const [overrideAvatar, setOverrideAvatar] = useState<string | undefined>(() => {
+    const activeSwitched = readActiveSwitchedAccount();
+    return activeSwitched?.avatar;
+  });
   const [lastNameChangedAt, setLastNameChangedAt] = useState<number | null>(null);
 
   const [cloudStories, setCloudStories] = useState<StoryItem[]>([]);
@@ -483,7 +518,9 @@ export function WaslHeaderBar({
       if (!active) return;
       const uid = session?.user?.id ?? null;
       setCurrentUid(uid);
-      setOverrideName('');
+      const activeSwitched = readActiveSwitchedAccount();
+      setOverrideName(activeSwitched?.name || '');
+      setOverrideAvatar(activeSwitched?.avatar);
       if (uid) {
         const scoped = readScopedAccountProfile(uid);
         setLastNameChangedAt(scoped.lastNameChangedAt);
@@ -492,11 +529,57 @@ export function WaslHeaderBar({
       }
     });
 
+    const onAccountSwitched = (ev: Event) => {
+      const ce = ev as CustomEvent<{ id?: string; name?: string; avatar?: string }>;
+      const detail = ce?.detail || readActiveSwitchedAccount();
+      if (detail?.name) {
+        setOverrideName(detail.name);
+        setOverrideAvatar(isValidAvatarUrl(detail.avatar) ? detail.avatar : undefined);
+      }
+    };
+
+    window.addEventListener('wasl:account-switched', onAccountSwitched);
+
     return () => {
       active = false;
       subscription.unsubscribe();
+      window.removeEventListener('wasl:account-switched', onAccountSwitched);
     };
   }, []);
+
+  const effectiveName = overrideName || currentUserName || 'حساب وِصل';
+  const effectiveAvatar = isValidAvatarUrl(overrideAvatar || userAvatar)
+    ? (overrideAvatar || userAvatar)!.trim()
+    : undefined;
+  const isCurrentUserVerified = isVerifiedFounderId(currentUid);
+
+  // حفظ الحساب الحالي تلقائياً في القائمة السريعة عند تغيره
+  useEffect(() => {
+    const cleanName = (currentUserName || '').trim();
+    if (!cleanName || cleanName === 'حساب وِصل') return;
+
+    const currentList = readLocalSavedAccounts();
+    const targetId = currentUid || `user-${cleanName.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g, '-')}`;
+    const existing = currentList.find(
+      (a) => a.id === targetId || a.name.toLowerCase() === cleanName.toLowerCase()
+    );
+
+    const updatedEntry: SwitchableAccount = {
+      id: existing?.id || targetId,
+      name: cleanName,
+      avatar: effectiveAvatar || existing?.avatar,
+      phoneOrEmail: existing?.phoneOrEmail,
+      password: existing?.password,
+      lastUsedAt: Date.now(),
+    };
+
+    const nextList = [
+      updatedEntry,
+      ...currentList.filter((a) => a.id !== updatedEntry.id && a.name.toLowerCase() !== cleanName.toLowerCase()),
+    ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+
+    writeLocalSavedAccounts(nextList);
+  }, [currentUid, currentUserName, effectiveAvatar]);
 
   const fetchActiveStories = async () => {
     try {
@@ -707,7 +790,7 @@ export function WaslHeaderBar({
           }
         }
       })();
-    }, 300);
+    }, 250);
 
     return () => {
       cancelled = true;
@@ -717,6 +800,7 @@ export function WaslHeaderBar({
 
   const triggerOpenSwitchAccount = () => {
     setSwitchManageMode(false);
+    setAddAccountFormOpen(false);
     setSwitchAccountsList(readLocalSavedAccounts());
     setSwitchModalOpen(true);
     onOpenSwitchAccount?.();
@@ -725,6 +809,12 @@ export function WaslHeaderBar({
   const handleStartFreshAccountOrProfile = async () => {
     setSwitchModalOpen(false);
     setOverrideName('');
+    setOverrideAvatar(undefined);
+    try {
+      localStorage.removeItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    } catch {
+      // تجاهل
+    }
     if (onLogout) {
       onLogout();
     } else {
@@ -736,6 +826,12 @@ export function WaslHeaderBar({
   const handleTriggerLogout = async () => {
     setDrawerOpen(false);
     setOverrideName('');
+    setOverrideAvatar(undefined);
+    try {
+      localStorage.removeItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    } catch {
+      // تجاهل
+    }
     if (onLogout) {
       onLogout();
     } else {
@@ -754,10 +850,12 @@ export function WaslHeaderBar({
     };
   }, []);
 
+  // تبديل فوري كالبرق بدون أي انتظار أو تهنيق
   const handlePickAccountFromModal = (acc: SwitchableAccount) => {
     if (switchManageMode) return;
     const now = Date.now();
     setOverrideName(acc.name);
+    setOverrideAvatar(acc.avatar);
 
     const updatedList = [
       { ...acc, lastUsedAt: now },
@@ -766,8 +864,50 @@ export function WaslHeaderBar({
     setSwitchAccountsList(updatedList);
     writeLocalSavedAccounts(updatedList);
 
+    const payload = {
+      id: acc.id,
+      name: acc.name,
+      avatar: acc.avatar,
+    };
+
+    try {
+      localStorage.setItem(ACTIVE_SWITCHED_ACCOUNT_KEY, JSON.stringify(payload));
+      window.dispatchEvent(new CustomEvent('wasl:account-switched', { detail: payload }));
+    } catch {
+      // تجاهل
+    }
+
     setSwitchModalOpen(false);
     onSelectTab('feed');
+  };
+
+  // حفظ حساب جديد مع كلمة السر والتبديل إليه فوراً
+  const handleSaveNewAccountAndSwitch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newAccName.trim() || newAccIdentifier.trim() || 'حساب وِصل';
+    const cleanId = `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newEntry: SwitchableAccount = {
+      id: cleanId,
+      name: cleanName,
+      phoneOrEmail: newAccIdentifier.trim() || undefined,
+      password: newAccPassword || undefined,
+      lastUsedAt: Date.now(),
+    };
+
+    const nextList = [
+      newEntry,
+      ...switchAccountsList.filter((item) => item.name.toLowerCase() !== cleanName.toLowerCase()),
+    ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+
+    setSwitchAccountsList(nextList);
+    writeLocalSavedAccounts(nextList);
+
+    setNewAccName('');
+    setNewAccIdentifier('');
+    setNewAccPassword('');
+    setAddAccountFormOpen(false);
+
+    handlePickAccountFromModal(newEntry);
   };
 
   const handleDeleteAccountFromModal = (id: string) => {
@@ -785,10 +925,6 @@ export function WaslHeaderBar({
   const [settingsScreenOpen, setSettingsScreenOpen] = useState(false);
   const [settingsSearch, setSettingsSearch] = useState('');
   const [settingsNotice, setSettingsNotice] = useState('');
-
-  const effectiveName = overrideName || currentUserName || 'حساب وِصل';
-  const effectiveAvatar = isValidAvatarUrl(userAvatar) ? userAvatar?.trim() : undefined;
-  const isCurrentUserVerified = isVerifiedFounderId(currentUid);
 
   const [isPublicAccount, setIsPublicAccount] = useState<boolean>(() => {
     try {
@@ -1545,6 +1681,8 @@ export function WaslHeaderBar({
 
   const activeTextStoryTheme =
     TEXT_STORY_THEMES.find((t) => t.id === textStoryColorId) || TEXT_STORY_THEMES[0];
+
+  const activeSwitchedId = readActiveSwitchedAccount()?.id || '';
 
   return (
     <div dir="rtl" className="w-full bg-[#0A0F1C] text-slate-100 select-none">
@@ -2702,12 +2840,19 @@ export function WaslHeaderBar({
             {switchAccountsList.length === 0 ? (
               <div className="rounded-2xl border border-white/10 bg-[#242526] p-8 text-center space-y-2">
                 <p className="text-sm font-bold text-white">لا توجد حسابات محفوظة بعد</p>
-                <p className="text-xs text-slate-400">سيتم حفظ الحسابات للدخول السريع.</p>
+                <p className="text-xs text-slate-400">
+                  أضف حساباً وكلمة سر للتبديل السريع أو استخدم ملفاً شخصياً آخر.
+                </p>
               </div>
             ) : (
               switchAccountsList.map((acc) => {
                 const avatarSrc = isValidAvatarUrl(acc.avatar) ? acc.avatar : undefined;
                 const accVerified = isVerifiedFounderId(acc.id);
+                const isActiveAcc =
+                  activeSwitchedId === acc.id ||
+                  (!activeSwitchedId && acc.name.trim() === effectiveName.trim());
+                const showPass = Boolean(revealedPasswords[acc.id]);
+
                 return (
                   <div
                     key={acc.id}
@@ -2717,9 +2862,13 @@ export function WaslHeaderBar({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') handlePickAccountFromModal(acc);
                     }}
-                    className="flex items-center justify-between rounded-2xl border border-white/15 bg-[#242526] px-4 py-3.5 hover:bg-[#2d2f31] cursor-pointer"
+                    className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3.5 cursor-pointer transition ${
+                      isActiveAcc
+                        ? 'border-cyan-500/50 bg-[#262b34]'
+                        : 'border-white/15 bg-[#242526] hover:bg-[#2d2f31]'
+                    }`}
                   >
-                    <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
                       {avatarSrc ? (
                         <img
                           src={avatarSrc}
@@ -2733,10 +2882,42 @@ export function WaslHeaderBar({
                           {acc.name.slice(0, 1)}
                         </div>
                       )}
-                      <span className="flex items-center gap-1 text-sm font-bold text-white min-w-0">
-                        <span className="truncate">{acc.name}</span>
-                        {accVerified && <VerifiedBlueBadge size={15} />}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-bold text-white">{acc.name}</span>
+                          {accVerified && <VerifiedBlueBadge size={15} />}
+                          {isActiveAcc && (
+                            <CheckCircle2 size={15} className="text-cyan-400 shrink-0" />
+                          )}
+                        </div>
+
+                        {acc.phoneOrEmail && (
+                          <p className="truncate text-[11px] text-slate-400">{acc.phoneOrEmail}</p>
+                        )}
+
+                        {acc.password && (
+                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-300">
+                            <KeyRound size={12} className="text-cyan-400 shrink-0" />
+                            <span className="font-mono">
+                              {showPass ? acc.password : '••••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRevealedPasswords((prev) => ({
+                                  ...prev,
+                                  [acc.id]: !prev[acc.id],
+                                }));
+                              }}
+                              aria-label="إظهار أو إخفاء كلمة السر"
+                              className="rounded p-0.5 text-slate-400 hover:text-white"
+                            >
+                              {showPass ? <EyeOff size={13} /> : <Eye size={13} />}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {switchManageMode ? (
@@ -2758,15 +2939,63 @@ export function WaslHeaderBar({
                 );
               })
             )}
+
+            {addAccountFormOpen && (
+              <form
+                onSubmit={handleSaveNewAccountAndSwitch}
+                className="rounded-2xl border border-cyan-500/35 bg-[#242526] p-3.5 space-y-2.5"
+              >
+                <p className="text-xs font-extrabold text-cyan-300">
+                  حفظ حساب وكلمة سر والتبديل فوراً
+                </p>
+                <input
+                  type="text"
+                  value={newAccName}
+                  onChange={(e) => setNewAccName(e.target.value)}
+                  placeholder="اسم الحساب (مثال: بيكا ستور)"
+                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                />
+                <input
+                  type="text"
+                  value={newAccIdentifier}
+                  onChange={(e) => setNewAccIdentifier(e.target.value)}
+                  placeholder="البريد الإلكتروني أو رقم الهاتف"
+                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                />
+                <input
+                  type="password"
+                  value={newAccPassword}
+                  onChange={(e) => setNewAccPassword(e.target.value)}
+                  placeholder="كلمة السر"
+                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                />
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setAddAccountFormOpen(false)}
+                    className="flex-1 rounded-xl border border-white/10 bg-[#18191a] py-2 text-xs font-bold text-slate-300"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 rounded-xl bg-[#1877F2] py-2 text-xs font-extrabold text-white hover:bg-[#166fe5]"
+                  >
+                    حفظ وتبديل فوري
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
           <div className="mx-auto w-full max-w-md px-4 pt-3 pb-6 space-y-3">
             <button
               type="button"
-              onClick={() => void handleStartFreshAccountOrProfile()}
-              className="w-full rounded-full bg-[#2d2f31] py-3 text-xs font-extrabold text-white"
+              onClick={() => setAddAccountFormOpen((prev) => !prev)}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#2d2f31] py-3 text-xs font-extrabold text-white hover:bg-[#383a3d]"
             >
-              استخدام ملف شخصي آخر
+              <Plus size={16} />
+              <span>استخدام ملف شخصي آخر</span>
             </button>
 
             <button
