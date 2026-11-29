@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Image as ImageIcon,
@@ -16,6 +16,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { supabase } from '@/lib/supabase';
 
 const MEDIA_BUCKET = 'wasl-media';
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 
 interface PostComposerProps {
   onClose?: () => void;
@@ -79,6 +80,25 @@ const SWATCH_COLORS: Record<string, string> = {
   light: 'bg-white',
 };
 
+function readSwitchedAccount(): { id?: string; name?: string; avatar?: string } | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -98,9 +118,50 @@ export default function PostComposer({
   const createPost = typeof store.createPost === 'function' ? store.createPost : null;
   const addPost = typeof store.addPost === 'function' ? store.addPost : null;
 
+  const [switchedAccount, setSwitchedAccount] = useState<{
+    id?: string;
+    name?: string;
+    avatar?: string;
+  } | null>(() => readSwitchedAccount());
+
+  useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        id?: string;
+        name?: string;
+        avatar?: string;
+      }>;
+      const nextDetail = customEvent?.detail;
+      if (nextDetail?.id || nextDetail?.name) {
+        setSwitchedAccount({
+          id: nextDetail.id ? String(nextDetail.id) : undefined,
+          name: nextDetail.name ? String(nextDetail.name).trim() : undefined,
+          avatar:
+            typeof nextDetail.avatar === 'string' && nextDetail.avatar.trim()
+              ? nextDetail.avatar.trim()
+              : undefined,
+        });
+      } else {
+        setSwitchedAccount(readSwitchedAccount());
+      }
+    };
+
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
+    return () => {
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
+    };
+  }, []);
+
   const displayName =
-    profile.name && profile.name !== 'أنت' ? String(profile.name) : 'abobaker096605';
-  const rawHandle = profile.username || '@abobaker096605';
+    switchedAccount?.name ||
+    (profile.name && profile.name !== 'أنت' ? String(profile.name) : 'مستخدم وِصل');
+  const displayAvatar =
+    switchedAccount?.avatar ||
+    profile.avatar ||
+    profile.avatarUrl ||
+    profile.avatar_url ||
+    '';
+  const rawHandle = profile.username || '@wasl_user';
   const displayHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
 
   const [text, setText] = useState('');
@@ -130,7 +191,7 @@ export default function PostComposer({
   const uploadToWaslMedia = async (file: File, fallbackUrl: string): Promise<string> => {
     try {
       const { data: authData } = await supabase.auth.getUser();
-      const uid = authData?.user?.id || 'guest';
+      const uid = switchedAccount?.id || authData?.user?.id || 'guest';
       const ext = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '');
       const path = `posts/${uid}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext || 'jpg'}`;
 
@@ -186,7 +247,7 @@ export default function PostComposer({
       }
 
       const { data: authData } = await supabase.auth.getUser();
-      const userId = authData?.user?.id ?? null;
+      const userId = switchedAccount?.id || authData?.user?.id || null;
 
       const { data: inserted, error } = await supabase
         .from('posts')
@@ -194,6 +255,7 @@ export default function PostComposer({
           user_id: userId,
           author_name: displayName,
           author_handle: displayHandle,
+          author_avatar: displayAvatar || null,
           headline: finalMediaUrl ? `نشر ${displayName} صورة` : `نشر ${displayName}`,
           content: finalContent || null,
           image_url: finalMediaUrl || null,
@@ -206,8 +268,10 @@ export default function PostComposer({
         addPost({
           id: inserted?.id ? `cloud-${String(inserted.id)}` : `post-${Date.now()}`,
           dbId: inserted?.id ? String(inserted.id) : undefined,
+          userId,
           authorName: displayName,
           authorHandle: displayHandle,
+          authorAvatar: displayAvatar || undefined,
           content: finalContent,
           image: finalMediaUrl,
           imageUrl: finalMediaUrl,
@@ -373,11 +437,17 @@ export default function PostComposer({
       {/* معلومات الحساب والخصوصية */}
       <div className="px-4 pt-3.5 pb-2">
         <div className="flex items-center gap-3">
-          <img
-            src={profile.avatar}
-            alt=""
-            className="h-11 w-11 shrink-0 rounded-full border border-white/15 object-cover"
-          />
+          {displayAvatar ? (
+            <img
+              src={displayAvatar}
+              alt={displayName}
+              className="h-11 w-11 shrink-0 rounded-full border border-white/15 object-cover"
+            />
+          ) : (
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/15 bg-slate-800 text-sm font-black text-white">
+              {displayName.slice(0, 1).toUpperCase()}
+            </div>
+          )}
           <div>
             <p className="text-sm font-bold text-white leading-tight">{displayName}</p>
             <div className="mt-1 inline-flex items-center gap-1 rounded-md border border-white/15 bg-[#2a2b30] px-2 py-0.5 text-[11px] font-semibold text-slate-200">
