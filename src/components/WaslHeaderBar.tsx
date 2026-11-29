@@ -94,6 +94,7 @@ interface ReelEntry {
   caption: string;
   likes: number;
   comments: number;
+  videoUrl?: string;
 }
 
 interface WaslHeaderBarProps {
@@ -1929,18 +1930,48 @@ export function WaslHeaderBar({
 
       {activeTab === 'reels' && (
         <section aria-label="الريلز" className="bg-[#0A0F1C] border-b border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Film size={18} className="text-cyan-400" />
               <h2 className="text-sm font-black text-white">الريلز</h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onSelectTab('feed')}
-              className="text-xs font-bold text-cyan-400 hover:underline"
-            >
-              العودة للعام
-            </button>
+
+            <div className="flex items-center gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-cyan-500/15 border border-cyan-500/35 px-3 py-1.5 text-xs font-extrabold text-cyan-300 hover:bg-cyan-500/25">
+                <Plus size={14} />
+                <span>إضافة فيديو</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const videoUrl = URL.createObjectURL(file);
+                    const newReel: ReelEntry = {
+                      id: `reel-${Date.now()}`,
+                      author: effectiveName || 'مستخدم وِصل',
+                      caption: file.name.replace(/\.[^/.]+$/, ''),
+                      likes: 0,
+                      comments: 0,
+                      videoUrl,
+                    };
+                    setReels((prev) => [newReel, ...prev]);
+                    setReelNotice('تمت إضافة الفيديو إلى قسم الريلز');
+                    window.setTimeout(() => setReelNotice(''), 2500);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => onSelectTab('feed')}
+                className="text-xs font-bold text-cyan-400 hover:underline"
+              >
+                العودة للعام
+              </button>
+            </div>
           </div>
 
           {reelNotice && (
@@ -1963,6 +1994,25 @@ export function WaslHeaderBar({
                       ريلز
                     </span>
                   </div>
+
+                  {reel.videoUrl ? (
+                    <video
+                      src={reel.videoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="max-h-80 w-full rounded-xl bg-black object-contain border border-slate-800"
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/70 px-4 py-6 text-center space-y-2">
+                      <p className="text-xs font-bold text-slate-300">
+                        لا يوجد فيديو مرفق في هذا الكرت بعد
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        اضغط على «إضافة فيديو» بالأعلى لاختيار مقطع فيديو من جهازك وتجربته مباشرة.
+                      </p>
+                    </div>
+                  )}
 
                   <p className="text-xs leading-relaxed text-slate-200">{reel.caption}</p>
 
