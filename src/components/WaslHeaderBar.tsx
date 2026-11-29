@@ -30,7 +30,6 @@ import {
   Camera,
   ChevronDown,
   Eye,
-  EyeOff,
   Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
@@ -76,7 +75,7 @@ interface SwitchableAccount {
   name: string;
   avatar?: string;
   phoneOrEmail?: string;
-  password?: string;
+  unreadCount?: number;
   lastUsedAt: number;
 }
 
@@ -364,7 +363,10 @@ function readLocalSavedAccounts(): SwitchableAccount[] {
             : typeof item?.emailOrPhone === 'string' && item.emailOrPhone.trim()
               ? item.emailOrPhone.trim()
               : undefined,
-        password: typeof item?.password === 'string' ? item.password : undefined,
+        unreadCount:
+          typeof item?.unreadCount === 'number' && item.unreadCount > 0
+            ? item.unreadCount
+            : 0,
         lastUsedAt: typeof item?.lastUsedAt === 'number' ? item.lastUsedAt : Date.now(),
       }))
       .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
@@ -375,7 +377,7 @@ function readLocalSavedAccounts(): SwitchableAccount[] {
 
 function writeLocalSavedAccounts(list: SwitchableAccount[]): void {
   try {
-    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 20)));
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 15)));
   } catch {
     // تجاهل
   }
@@ -478,11 +480,6 @@ export function WaslHeaderBar({
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [switchAccountsList, setSwitchAccountsList] = useState<SwitchableAccount[]>([]);
   const [switchManageMode, setSwitchManageMode] = useState(false);
-  const [addAccountFormOpen, setAddAccountFormOpen] = useState(false);
-  const [newAccName, setNewAccName] = useState('');
-  const [newAccIdentifier, setNewAccIdentifier] = useState('');
-  const [newAccPassword, setNewAccPassword] = useState('');
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
 
   const [currentUid, setCurrentUid] = useState<string | null>(null);
   const [overrideName, setOverrideName] = useState<string>(() => {
@@ -553,13 +550,14 @@ export function WaslHeaderBar({
     : undefined;
   const isCurrentUserVerified = isVerifiedFounderId(currentUid);
 
-  // حفظ الحساب الحالي تلقائياً في القائمة السريعة عند تغيره
   useEffect(() => {
     const cleanName = (currentUserName || '').trim();
     if (!cleanName || cleanName === 'حساب وِصل') return;
 
     const currentList = readLocalSavedAccounts();
-    const targetId = currentUid || `user-${cleanName.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g, '-')}`;
+    const targetId =
+      currentUid ||
+      `user-${cleanName.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g, '-')}`;
     const existing = currentList.find(
       (a) => a.id === targetId || a.name.toLowerCase() === cleanName.toLowerCase()
     );
@@ -569,13 +567,15 @@ export function WaslHeaderBar({
       name: cleanName,
       avatar: effectiveAvatar || existing?.avatar,
       phoneOrEmail: existing?.phoneOrEmail,
-      password: existing?.password,
+      unreadCount: existing?.unreadCount ?? 0,
       lastUsedAt: Date.now(),
     };
 
     const nextList = [
       updatedEntry,
-      ...currentList.filter((a) => a.id !== updatedEntry.id && a.name.toLowerCase() !== cleanName.toLowerCase()),
+      ...currentList.filter(
+        (a) => a.id !== updatedEntry.id && a.name.toLowerCase() !== cleanName.toLowerCase()
+      ),
     ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
 
     writeLocalSavedAccounts(nextList);
@@ -800,7 +800,6 @@ export function WaslHeaderBar({
 
   const triggerOpenSwitchAccount = () => {
     setSwitchManageMode(false);
-    setAddAccountFormOpen(false);
     setSwitchAccountsList(readLocalSavedAccounts());
     setSwitchModalOpen(true);
     onOpenSwitchAccount?.();
@@ -850,7 +849,6 @@ export function WaslHeaderBar({
     };
   }, []);
 
-  // تبديل فوري كالبرق بدون أي انتظار أو تهنيق
   const handlePickAccountFromModal = (acc: SwitchableAccount) => {
     if (switchManageMode) return;
     const now = Date.now();
@@ -858,7 +856,7 @@ export function WaslHeaderBar({
     setOverrideAvatar(acc.avatar);
 
     const updatedList = [
-      { ...acc, lastUsedAt: now },
+      { ...acc, unreadCount: 0, lastUsedAt: now },
       ...switchAccountsList.filter((item) => item.id !== acc.id),
     ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
     setSwitchAccountsList(updatedList);
@@ -879,35 +877,6 @@ export function WaslHeaderBar({
 
     setSwitchModalOpen(false);
     onSelectTab('feed');
-  };
-
-  // حفظ حساب جديد مع كلمة السر والتبديل إليه فوراً
-  const handleSaveNewAccountAndSwitch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = newAccName.trim() || newAccIdentifier.trim() || 'حساب وِصل';
-    const cleanId = `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const newEntry: SwitchableAccount = {
-      id: cleanId,
-      name: cleanName,
-      phoneOrEmail: newAccIdentifier.trim() || undefined,
-      password: newAccPassword || undefined,
-      lastUsedAt: Date.now(),
-    };
-
-    const nextList = [
-      newEntry,
-      ...switchAccountsList.filter((item) => item.name.toLowerCase() !== cleanName.toLowerCase()),
-    ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
-
-    setSwitchAccountsList(nextList);
-    writeLocalSavedAccounts(nextList);
-
-    setNewAccName('');
-    setNewAccIdentifier('');
-    setNewAccPassword('');
-    setAddAccountFormOpen(false);
-
-    handlePickAccountFromModal(newEntry);
   };
 
   const handleDeleteAccountFromModal = (id: string) => {
@@ -2804,209 +2773,147 @@ export function WaslHeaderBar({
       {switchModalOpen && (
         <div
           dir="rtl"
-          className="fixed inset-0 z-[70] flex flex-col justify-between bg-[#18191a] text-[#e4e6eb] overflow-y-auto"
+          className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/70"
+          onClick={() => setSwitchModalOpen(false)}
         >
-          <div className="sticky top-0 z-10 flex items-center justify-between bg-[#18191a] px-4 pt-4 pb-2">
-            <button
-              type="button"
-              onClick={() => setSwitchModalOpen(false)}
-              aria-label="إغلاق"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-300 hover:bg-white/10"
-            >
-              <X size={20} />
-            </button>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[88vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#242526] text-[#e4e6eb] shadow-2xl"
+          >
+            <div className="flex justify-center pt-2.5 pb-1">
+              <span className="h-1 w-10 rounded-full bg-[#4e4f50]" />
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setSwitchManageMode((prev) => !prev)}
-              aria-label="إدارة الحسابات المحفوظة"
-              className={`flex h-9 w-9 items-center justify-center rounded-full ${
-                switchManageMode
-                  ? 'bg-cyan-500/20 text-cyan-300'
-                  : 'text-slate-200 hover:bg-white/10'
-              }`}
-            >
-              <MoreHorizontal size={22} />
-            </button>
-          </div>
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10">
+              <button
+                type="button"
+                onClick={() => setSwitchModalOpen(false)}
+                aria-label="إغلاق"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-300 hover:bg-white/10"
+              >
+                <X size={18} />
+              </button>
 
-          <div className="mx-auto w-full max-w-md flex-1 px-4 py-3 space-y-3">
+              <h3 className="text-base font-extrabold text-white">تبديل الحسابات</h3>
+
+              <button
+                type="button"
+                onClick={() => setSwitchManageMode((prev) => !prev)}
+                aria-label="إدارة الحسابات المحفوظة"
+                className={`flex h-8 w-8 items-center justify-center rounded-full ${
+                  switchManageMode
+                    ? 'bg-cyan-500/20 text-cyan-300'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <MoreHorizontal size={18} />
+              </button>
+            </div>
+
             {switchManageMode && (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-3.5 py-2 text-center text-xs font-bold text-amber-200">
-                اختر أي حساب لإزالته
+              <div className="mx-4 mt-3 rounded-xl border border-amber-500/30 bg-amber-950/30 px-3.5 py-2 text-center text-xs font-bold text-amber-200">
+                اضغط على أيقونة الحذف لإزالة حساب من القائمة
               </div>
             )}
 
-            {switchAccountsList.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#242526] p-8 text-center space-y-2">
-                <p className="text-sm font-bold text-white">لا توجد حسابات محفوظة بعد</p>
-                <p className="text-xs text-slate-400">
-                  أضف حساباً وكلمة سر للتبديل السريع أو استخدم ملفاً شخصياً آخر.
-                </p>
-              </div>
-            ) : (
-              switchAccountsList.map((acc) => {
-                const avatarSrc = isValidAvatarUrl(acc.avatar) ? acc.avatar : undefined;
-                const accVerified = isVerifiedFounderId(acc.id);
-                const isActiveAcc =
-                  activeSwitchedId === acc.id ||
-                  (!activeSwitchedId && acc.name.trim() === effectiveName.trim());
-                const showPass = Boolean(revealedPasswords[acc.id]);
+            <div className="divide-y divide-white/10 px-2 py-1">
+              {switchAccountsList.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <p className="text-sm font-bold text-white">لا توجد حسابات أخرى محفوظة</p>
+                  <p className="text-xs text-slate-400">
+                    استخدم زر «تسجيل الدخول إلى حساب آخر» لإضافة حساب.
+                  </p>
+                </div>
+              ) : (
+                switchAccountsList.map((acc) => {
+                  const avatarSrc = isValidAvatarUrl(acc.avatar) ? acc.avatar : undefined;
+                  const accVerified = isVerifiedFounderId(acc.id);
+                  const isActiveAcc =
+                    activeSwitchedId === acc.id ||
+                    (!activeSwitchedId && acc.name.trim() === effectiveName.trim());
 
-                return (
-                  <div
-                    key={acc.id}
-                    onClick={() => handlePickAccountFromModal(acc)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') handlePickAccountFromModal(acc);
-                    }}
-                    className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3.5 cursor-pointer transition ${
-                      isActiveAcc
-                        ? 'border-cyan-500/50 bg-[#262b34]'
-                        : 'border-white/15 bg-[#242526] hover:bg-[#2d2f31]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      {avatarSrc ? (
-                        <img
-                          src={avatarSrc}
-                          alt={acc.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-12 w-12 shrink-0 rounded-full object-cover border border-white/15"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-lg font-black text-slate-200">
-                          {acc.name.slice(0, 1)}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-bold text-white">{acc.name}</span>
-                          {accVerified && <VerifiedBlueBadge size={15} />}
-                          {isActiveAcc && (
-                            <CheckCircle2 size={15} className="text-cyan-400 shrink-0" />
-                          )}
-                        </div>
-
-                        {acc.phoneOrEmail && (
-                          <p className="truncate text-[11px] text-slate-400">{acc.phoneOrEmail}</p>
-                        )}
-
-                        {acc.password && (
-                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-300">
-                            <KeyRound size={12} className="text-cyan-400 shrink-0" />
-                            <span className="font-mono">
-                              {showPass ? acc.password : '••••••••'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setRevealedPasswords((prev) => ({
-                                  ...prev,
-                                  [acc.id]: !prev[acc.id],
-                                }));
-                              }}
-                              aria-label="إظهار أو إخفاء كلمة السر"
-                              className="rounded p-0.5 text-slate-400 hover:text-white"
-                            >
-                              {showPass ? <EyeOff size={13} /> : <Eye size={13} />}
-                            </button>
+                  return (
+                    <div
+                      key={acc.id}
+                      onClick={() => handlePickAccountFromModal(acc)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') handlePickAccountFromModal(acc);
+                      }}
+                      className="flex items-center justify-between gap-3 px-3 py-3 cursor-pointer hover:bg-white/5 rounded-xl transition"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                        {avatarSrc ? (
+                          <img
+                            src={avatarSrc}
+                            alt={acc.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-12 w-12 shrink-0 rounded-full object-cover border border-white/15"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-lg font-black text-slate-200">
+                            {acc.name.slice(0, 1)}
                           </div>
                         )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-bold text-white">
+                              {acc.name}
+                            </span>
+                            {accVerified && <VerifiedBlueBadge size={15} />}
+                          </div>
+
+                          {!isActiveAcc &&
+                            typeof acc.unreadCount === 'number' &&
+                            acc.unreadCount > 0 && (
+                              <p className="mt-0.5 text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                                <span className="h-2 w-2 rounded-full bg-[#1877F2]" />
+                                <span>{acc.unreadCount} إشعاراً</span>
+                              </p>
+                            )}
+                        </div>
                       </div>
+
+                      {switchManageMode ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteAccountFromModal(acc.id);
+                          }}
+                          aria-label={`إزالة ${acc.name}`}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-500/15 text-rose-400"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      ) : isActiveAcc ? (
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-white">
+                          <Check size={15} strokeWidth={3} />
+                        </span>
+                      ) : null}
                     </div>
+                  );
+                })
+              )}
+            </div>
 
-                    {switchManageMode ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteAccountFromModal(acc.id);
-                        }}
-                        aria-label={`إزالة ${acc.name}`}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-500/15 text-rose-400"
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    ) : (
-                      <ChevronLeft size={20} className="shrink-0 text-slate-400" />
-                    )}
-                  </div>
-                );
-              })
-            )}
-
-            {addAccountFormOpen && (
-              <form
-                onSubmit={handleSaveNewAccountAndSwitch}
-                className="rounded-2xl border border-cyan-500/35 bg-[#242526] p-3.5 space-y-2.5"
+            <div className="border-t border-white/10 px-4 py-3.5">
+              <button
+                type="button"
+                onClick={() => void handleStartFreshAccountOrProfile()}
+                className="flex w-full items-center gap-3 text-right py-1 text-sm font-bold text-white hover:opacity-85"
               >
-                <p className="text-xs font-extrabold text-cyan-300">
-                  حفظ حساب وكلمة سر والتبديل فوراً
-                </p>
-                <input
-                  type="text"
-                  value={newAccName}
-                  onChange={(e) => setNewAccName(e.target.value)}
-                  placeholder="اسم الحساب (مثال: بيكا ستور)"
-                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
-                />
-                <input
-                  type="text"
-                  value={newAccIdentifier}
-                  onChange={(e) => setNewAccIdentifier(e.target.value)}
-                  placeholder="البريد الإلكتروني أو رقم الهاتف"
-                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
-                />
-                <input
-                  type="password"
-                  value={newAccPassword}
-                  onChange={(e) => setNewAccPassword(e.target.value)}
-                  placeholder="كلمة السر"
-                  className="w-full rounded-xl border border-white/10 bg-[#18191a] px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
-                />
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setAddAccountFormOpen(false)}
-                    className="flex-1 rounded-xl border border-white/10 bg-[#18191a] py-2 text-xs font-bold text-slate-300"
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 rounded-xl bg-[#1877F2] py-2 text-xs font-extrabold text-white hover:bg-[#166fe5]"
-                  >
-                    حفظ وتبديل فوري
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-white">
+                  <Plus size={22} />
+                </span>
+                <span>تسجيل الدخول إلى حساب آخر</span>
+              </button>
+            </div>
 
-          <div className="mx-auto w-full max-w-md px-4 pt-3 pb-6 space-y-3">
-            <button
-              type="button"
-              onClick={() => setAddAccountFormOpen((prev) => !prev)}
-              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#2d2f31] py-3 text-xs font-extrabold text-white hover:bg-[#383a3d]"
-            >
-              <Plus size={16} />
-              <span>استخدام ملف شخصي آخر</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleStartFreshAccountOrProfile()}
-              className="w-full rounded-full border border-[#3b82f6] bg-transparent py-3 text-xs font-extrabold text-[#4599FF]"
-            >
-              إنشاء حساب جديد
-            </button>
-
-            <div className="pt-2 text-center">
+            <div className="pb-4 pt-1 text-center">
               <span className="text-xs font-black tracking-wide text-slate-400">وِصل</span>
             </div>
           </div>
