@@ -33,6 +33,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { activateUser } from '@/store/useAppStore';
 
 export type WaslTabKey = 'feed' | 'chats' | 'contacts' | 'notifications' | 'profile';
 
@@ -481,7 +482,10 @@ export function WaslHeaderBar({
   const [switchAccountsList, setSwitchAccountsList] = useState<SwitchableAccount[]>([]);
   const [switchManageMode, setSwitchManageMode] = useState(false);
 
-  const [currentUid, setCurrentUid] = useState<string | null>(null);
+  const [currentUid, setCurrentUid] = useState<string | null>(() => {
+    const activeSwitched = readActiveSwitchedAccount();
+    return activeSwitched?.id || null;
+  });
   const [overrideName, setOverrideName] = useState<string>(() => {
     const activeSwitched = readActiveSwitchedAccount();
     return activeSwitched?.name || '';
@@ -501,7 +505,8 @@ export function WaslHeaderBar({
     let active = true;
     void supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      const uid = data?.session?.user?.id ?? null;
+      const activeSwitched = readActiveSwitchedAccount();
+      const uid = activeSwitched?.id || data?.session?.user?.id || null;
       setCurrentUid(uid);
       if (uid) {
         const scoped = readScopedAccountProfile(uid);
@@ -513,11 +518,16 @@ export function WaslHeaderBar({
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
-      const uid = session?.user?.id ?? null;
-      setCurrentUid(uid);
       const activeSwitched = readActiveSwitchedAccount();
-      setOverrideName(activeSwitched?.name || '');
-      setOverrideAvatar(activeSwitched?.avatar);
+      const uid = activeSwitched?.id || session?.user?.id || null;
+      setCurrentUid(uid);
+      if (activeSwitched?.name) {
+        setOverrideName(activeSwitched.name);
+        setOverrideAvatar(activeSwitched.avatar);
+      } else if (!session) {
+        setOverrideName('');
+        setOverrideAvatar(undefined);
+      }
       if (uid) {
         const scoped = readScopedAccountProfile(uid);
         setLastNameChangedAt(scoped.lastNameChangedAt);
@@ -529,6 +539,9 @@ export function WaslHeaderBar({
     const onAccountSwitched = (ev: Event) => {
       const ce = ev as CustomEvent<{ id?: string; name?: string; avatar?: string }>;
       const detail = ce?.detail || readActiveSwitchedAccount();
+      if (detail?.id) {
+        setCurrentUid(detail.id);
+      }
       if (detail?.name) {
         setOverrideName(detail.name);
         setOverrideAvatar(isValidAvatarUrl(detail.avatar) ? detail.avatar : undefined);
@@ -551,7 +564,7 @@ export function WaslHeaderBar({
   const isCurrentUserVerified = isVerifiedFounderId(currentUid);
 
   useEffect(() => {
-    const cleanName = (currentUserName || '').trim();
+    const cleanName = (effectiveName || '').trim();
     if (!cleanName || cleanName === 'حساب وِصل') return;
 
     const currentList = readLocalSavedAccounts();
@@ -568,7 +581,7 @@ export function WaslHeaderBar({
       avatar: effectiveAvatar || existing?.avatar,
       phoneOrEmail: existing?.phoneOrEmail,
       unreadCount: existing?.unreadCount ?? 0,
-      lastUsedAt: Date.now(),
+      lastUsedAt: existing?.lastUsedAt || Date.now(),
     };
 
     const nextList = [
@@ -579,7 +592,7 @@ export function WaslHeaderBar({
     ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
 
     writeLocalSavedAccounts(nextList);
-  }, [currentUid, currentUserName, effectiveAvatar]);
+  }, [currentUid, effectiveName, effectiveAvatar]);
 
   const fetchActiveStories = async () => {
     try {
@@ -852,11 +865,14 @@ export function WaslHeaderBar({
   const handlePickAccountFromModal = (acc: SwitchableAccount) => {
     if (switchManageMode) return;
     const now = Date.now();
+    const safeAvatar = isValidAvatarUrl(acc.avatar) ? acc.avatar!.trim() : undefined;
+
+    setCurrentUid(acc.id);
     setOverrideName(acc.name);
-    setOverrideAvatar(acc.avatar);
+    setOverrideAvatar(safeAvatar);
 
     const updatedList = [
-      { ...acc, unreadCount: 0, lastUsedAt: now },
+      { ...acc, avatar: safeAvatar, unreadCount: 0, lastUsedAt: now },
       ...switchAccountsList.filter((item) => item.id !== acc.id),
     ].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
     setSwitchAccountsList(updatedList);
@@ -865,11 +881,23 @@ export function WaslHeaderBar({
     const payload = {
       id: acc.id,
       name: acc.name,
-      avatar: acc.avatar,
+      avatar: safeAvatar,
     };
 
     try {
       localStorage.setItem(ACTIVE_SWITCHED_ACCOUNT_KEY, JSON.stringify(payload));
+    } catch {
+      // تجاهل
+    }
+
+    const cleanHandle = `@${acc.name.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'user'}`;
+    activateUser(acc.id, {
+      name: acc.name,
+      username: cleanHandle,
+      ...(safeAvatar ? { avatar: safeAvatar } : { avatar: '' }),
+    });
+
+    try {
       window.dispatchEvent(new CustomEvent('wasl:account-switched', { detail: payload }));
     } catch {
       // تجاهل
