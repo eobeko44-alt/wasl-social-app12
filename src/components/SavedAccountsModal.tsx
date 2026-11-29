@@ -16,6 +16,43 @@ interface SavedAccountsModalProps {
   onCreateNewAccount: () => void;
 }
 
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+const SAVED_ACCOUNTS_KEY = 'wasl_saved_accounts_v1';
+
+function broadcastActiveAccount(account: SavedAccountItem) {
+  const payload = {
+    id: String(account.id),
+    name: String(account.name || 'مستخدم وِصل').trim(),
+    avatar: typeof account.avatar === 'string' && account.avatar.trim() ? account.avatar.trim() : undefined,
+    cover: typeof (account as any).cover === 'string' ? (account as any).cover : undefined,
+    bio: typeof (account as any).bio === 'string' ? (account as any).bio : undefined,
+    city: typeof (account as any).city === 'string' ? (account as any).city : undefined,
+  };
+
+  try {
+    localStorage.setItem(ACTIVE_SWITCHED_ACCOUNT_KEY, JSON.stringify(payload));
+
+    const existingRaw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
+    const existingList = existingRaw ? JSON.parse(existingRaw) : [];
+    const safeList = Array.isArray(existingList) ? existingList : [];
+    const nextSaved = [
+      {
+        id: payload.id,
+        name: payload.name,
+        avatar: payload.avatar,
+        unreadCount: 0,
+        lastUsedAt: Date.now(),
+      },
+      ...safeList.filter((item: any) => String(item?.id) !== payload.id),
+    ].slice(0, 15);
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(nextSaved));
+
+    window.dispatchEvent(new CustomEvent('wasl:account-switched', { detail: payload }));
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
 export function SavedAccountsModal({
   open,
   onClose,
@@ -31,7 +68,9 @@ export function SavedAccountsModal({
     setAccounts(getSavedAccounts());
     setManageMode(false);
     void fetchSavedAccountsFromSupabase().then((list) => {
-      setAccounts(list);
+      if (Array.isArray(list) && list.length > 0) {
+        setAccounts(list);
+      }
     });
   }, [open]);
 
@@ -39,15 +78,44 @@ export function SavedAccountsModal({
 
   const handleSelect = async (account: SavedAccountItem) => {
     if (manageMode) return;
-    const updated = await saveAccountToDevice(account);
-    setAccounts(updated);
+    broadcastActiveAccount(account);
     onSelectAccount(account);
     onClose();
+
+    try {
+      const updated = await saveAccountToDevice(account);
+      if (Array.isArray(updated) && updated.length > 0) {
+        setAccounts(updated);
+      }
+    } catch {
+      // يظل التبديل الفوري نافذاً
+    }
   };
 
   const handleDelete = async (id: string) => {
-    const updated = await removeSavedAccount(id);
-    setAccounts(updated);
+    const filteredLocal = accounts.filter((acc) => acc.id !== id);
+    setAccounts(filteredLocal);
+
+    try {
+      const activeRaw = localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+      if (activeRaw) {
+        const activeParsed = JSON.parse(activeRaw);
+        if (String(activeParsed?.id) === String(id)) {
+          localStorage.removeItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+        }
+      }
+    } catch {
+      // تجاهل
+    }
+
+    try {
+      const updated = await removeSavedAccount(id);
+      if (Array.isArray(updated)) {
+        setAccounts(updated);
+      }
+    } catch {
+      // تجاهل
+    }
   };
 
   return (
@@ -117,7 +185,7 @@ export function SavedAccountsModal({
                   />
                 ) : (
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#3a3b3c] text-lg font-black text-slate-200">
-                    {acc.name.slice(0, 1)}
+                    {(acc.name || 'و').slice(0, 1)}
                   </div>
                 )}
 
