@@ -32,7 +32,7 @@ import {
   Eye,
   Plus,
   Share2,
-  Film,
+  ThumbsUp,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { activateUser } from '@/store/useAppStore';
@@ -91,9 +91,11 @@ interface SwitchableAccount {
 interface ReelEntry {
   id: string;
   author: string;
+  authorAvatar?: string;
   caption: string;
   likes: number;
   comments: number;
+  shares: number;
   videoUrl?: string;
 }
 
@@ -121,18 +123,30 @@ const INITIAL_REELS: ReelEntry[] = [
   {
     id: 'reel-1',
     author: 'فريق وِصل',
-    caption: 'أهلاً بك في ريلز وِصل — مقاطع قصيرة وسريعة للمجتمع.',
-    likes: 24,
-    comments: 5,
+    caption: 'أهلاً بك في ريلز وِصل — مقاطع قصيرة وسريعة للمجتمع وتجارب الألعاب.',
+    likes: 93000,
+    comments: 961,
+    shares: 783,
   },
   {
     id: 'reel-2',
     author: 'مجتمع وِصل',
-    caption: 'شارك لحظتك اليومية في ثوانٍ بوضوح وبساطة.',
-    likes: 18,
-    comments: 3,
+    caption: 'شارك لحظتك اليومية في ثوانٍ بوضوح وبساطة مع أصدقائك في وِصل.',
+    likes: 4200,
+    comments: 128,
+    shares: 94,
   },
 ];
+
+function formatCompactCount(num: number): string {
+  if (num >= 1000000) {
+    return `${(num / 1000000).toFixed(1).replace(/\.0$/, '')} مليون`;
+  }
+  if (num >= 1000) {
+    return `${(num / 1000).toFixed(0)} ألف`;
+  }
+  return String(num);
+}
 
 export function isVerifiedFounderId(userId?: string | null): boolean {
   if (!userId || typeof userId !== 'string') return false;
@@ -501,6 +515,10 @@ export function WaslHeaderBar({
 
   const [reels, setReels] = useState<ReelEntry[]>(INITIAL_REELS);
   const [likedReelIds, setLikedReelIds] = useState<Record<string, boolean>>({});
+  const [followedReelAuthors, setFollowedReelAuthors] = useState<Record<string, boolean>>({});
+  const [expandedReelCaptions, setExpandedReelCaptions] = useState<Record<string, boolean>>({});
+  const [reelSearchOpen, setReelSearchOpen] = useState(false);
+  const [reelFilterQuery, setReelFilterQuery] = useState('');
   const [reelNotice, setReelNotice] = useState('');
 
   const [tabPulse, setTabPulse] = useState(false);
@@ -963,7 +981,19 @@ export function WaslHeaderBar({
     );
   };
 
+  const toggleFollowReelAuthor = (author: string) => {
+    setFollowedReelAuthors((prev) => {
+      const next = !prev[author];
+      setReelNotice(next ? `تمت متابعة ${author}` : `تم إلغاء متابعة ${author}`);
+      window.setTimeout(() => setReelNotice(''), 1800);
+      return { ...prev, [author]: next };
+    });
+  };
+
   const handleShareReel = (reel: ReelEntry) => {
+    setReels((prev) =>
+      prev.map((r) => (r.id === reel.id ? { ...r, shares: r.shares + 1 } : r))
+    );
     setReelNotice(`تمت مشاركة مقطع «${reel.author}»`);
     window.setTimeout(() => setReelNotice(''), 2000);
   };
@@ -1373,6 +1403,14 @@ export function WaslHeaderBar({
     },
     { key: 'reels', label: 'الريلز', icon: <span>🎬</span> },
   ];
+
+  const filteredReels = reels.filter((r) => {
+    const q = reelFilterQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.author.toLowerCase().includes(q) || r.caption.toLowerCase().includes(q)
+    );
+  });
 
   const filteredNotifications = notifications.filter((n) => {
     const q = notifFilterQuery.trim().toLowerCase();
@@ -1929,17 +1967,26 @@ export function WaslHeaderBar({
       </nav>
 
       {activeTab === 'reels' && (
-        <section aria-label="الريلز" className="bg-[#0A0F1C] border-b border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+        <section aria-label="ريلز" className="bg-black text-white">
+          <div className="flex items-center justify-between px-4 py-2.5 bg-black/95 border-b border-white/10">
             <div className="flex items-center gap-2">
-              <Film size={18} className="text-cyan-400" />
-              <h2 className="text-sm font-black text-white">الريلز</h2>
+              <button
+                type="button"
+                onClick={() => onSelectTab('feed')}
+                aria-label="العودة للعام"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-white hover:bg-white/10"
+              >
+                <ChevronRight size={20} />
+              </button>
+              <h2 className="text-base font-extrabold text-white">ريلز</h2>
             </div>
 
-            <div className="flex items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-cyan-500/15 border border-cyan-500/35 px-3 py-1.5 text-xs font-extrabold text-cyan-300 hover:bg-cyan-500/25">
-                <Plus size={14} />
-                <span>إضافة فيديو</span>
+            <div className="flex items-center gap-2">
+              <label
+                title="إضافة فيديو ريلز"
+                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-white hover:bg-white/10"
+              >
+                <Camera size={19} />
                 <input
                   type="file"
                   accept="video/*"
@@ -1951,14 +1998,16 @@ export function WaslHeaderBar({
                     const newReel: ReelEntry = {
                       id: `reel-${Date.now()}`,
                       author: effectiveName || 'مستخدم وِصل',
+                      authorAvatar: effectiveAvatar,
                       caption: file.name.replace(/\.[^/.]+$/, ''),
-                      likes: 0,
+                      likes: 1,
                       comments: 0,
+                      shares: 0,
                       videoUrl,
                     };
                     setReels((prev) => [newReel, ...prev]);
-                    setReelNotice('تمت إضافة الفيديو إلى قسم الريلز');
-                    window.setTimeout(() => setReelNotice(''), 2500);
+                    setReelNotice('تمت إضافة الفيديو إلى الريلز');
+                    window.setTimeout(() => setReelNotice(''), 2200);
                     e.target.value = '';
                   }}
                 />
@@ -1966,83 +2015,211 @@ export function WaslHeaderBar({
 
               <button
                 type="button"
-                onClick={() => onSelectTab('feed')}
-                className="text-xs font-bold text-cyan-400 hover:underline"
+                onClick={() => {
+                  setReelSearchOpen((prev) => !prev);
+                  setReelFilterQuery('');
+                }}
+                aria-label="بحث في الريلز"
+                className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                  reelSearchOpen ? 'bg-white/20 text-cyan-300' : 'text-white hover:bg-white/10'
+                }`}
               >
-                العودة للعام
+                <Search size={19} />
               </button>
             </div>
           </div>
 
+          {reelSearchOpen && (
+            <div className="px-4 py-2 bg-[#111318] border-b border-white/10">
+              <input
+                type="text"
+                value={reelFilterQuery}
+                onChange={(e) => setReelFilterQuery(e.target.value)}
+                placeholder="ابحث في الريلز..."
+                className="w-full rounded-full bg-white/10 px-4 py-1.5 text-xs text-white placeholder:text-slate-400 outline-none"
+              />
+            </div>
+          )}
+
           {reelNotice && (
-            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-center text-xs font-bold text-cyan-300">
+            <div className="bg-[#1877F2]/25 border-b border-[#1877F2]/40 px-4 py-2 text-center text-xs font-bold text-white">
               {reelNotice}
             </div>
           )}
 
-          <div className="space-y-3">
-            {reels.map((reel) => {
+          <div className="divide-y divide-white/10">
+            {filteredReels.map((reel) => {
               const isLiked = Boolean(likedReelIds[reel.id]);
-              return (
-                <div
-                  key={reel.id}
-                  className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-white">{reel.author}</span>
-                    <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-bold text-cyan-300">
-                      ريلز
-                    </span>
-                  </div>
+              const isFollowed = Boolean(followedReelAuthors[reel.author]);
+              const isExpanded = Boolean(expandedReelCaptions[reel.id]);
 
+              return (
+                <article
+                  key={reel.id}
+                  className="relative min-h-[72vh] w-full bg-[#090B10] flex flex-col justify-between overflow-hidden"
+                >
                   {reel.videoUrl ? (
                     <video
                       src={reel.videoUrl}
                       controls
                       playsInline
                       preload="metadata"
-                      className="max-h-80 w-full rounded-xl bg-black object-contain border border-slate-800"
+                      className="h-[68vh] w-full object-contain bg-black"
                     />
                   ) : (
-                    <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/70 px-4 py-6 text-center space-y-2">
-                      <p className="text-xs font-bold text-slate-300">
-                        لا يوجد فيديو مرفق في هذا الكرت بعد
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        اضغط على «إضافة فيديو» بالأعلى لاختيار مقطع فيديو من جهازك وتجربته مباشرة.
-                      </p>
+                    <div className="h-[68vh] w-full bg-gradient-to-b from-[#131826] via-[#0B0E17] to-black flex flex-col items-center justify-center px-6 text-center gap-4">
+                      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/10 border border-white/15 text-white">
+                        <Video size={28} />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-sm font-extrabold text-white">
+                          جاهز لعرض مقاطع الريلز العمودية
+                        </p>
+                        <p className="text-xs text-slate-400 max-w-xs">
+                          اضغط على أيقونة الكاميرا بالأعلى لرفع فيديو من جهازك وعرضه هنا مباشرة.
+                        </p>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#1877F2] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#166FE5]">
+                        <Plus size={15} />
+                        <span>إضافة فيديو ريلز</span>
+                        <input
+                          type="file"
+                          accept="video/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const videoUrl = URL.createObjectURL(file);
+                            const newReel: ReelEntry = {
+                              id: `reel-${Date.now()}`,
+                              author: effectiveName || 'مستخدم وِصل',
+                              authorAvatar: effectiveAvatar,
+                              caption: file.name.replace(/\.[^/.]+$/, ''),
+                              likes: 1,
+                              comments: 0,
+                              shares: 0,
+                              videoUrl,
+                            };
+                            setReels((prev) => [newReel, ...prev]);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
                     </div>
                   )}
 
-                  <p className="text-xs leading-relaxed text-slate-200">{reel.caption}</p>
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black via-black/75 to-transparent" />
 
-                  <div className="flex items-center justify-between border-t border-slate-800 pt-2.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => toggleLikeReel(reel.id)}
-                      className={`inline-flex items-center gap-1.5 font-bold ${
-                        isLiked ? 'text-rose-400' : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      <Heart size={15} className={isLiked ? 'fill-rose-400' : ''} />
-                      <span>{reel.likes}</span>
-                    </button>
+                  <div className="relative z-10 flex items-end justify-between gap-3 px-4 pb-4 pt-2">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center gap-2">
+                        {reel.authorAvatar ? (
+                          <img
+                            src={reel.authorAvatar}
+                            alt={reel.author}
+                            className="h-9 w-9 shrink-0 rounded-full object-cover border border-white/25"
+                          />
+                        ) : (
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-xs font-black text-white border border-white/25">
+                            {reel.author.slice(0, 1)}
+                          </div>
+                        )}
 
-                    <span className="inline-flex items-center gap-1.5 text-slate-400">
-                      <MessageCircle size={15} />
-                      <span>{reel.comments}</span>
-                    </span>
+                        <span className="truncate text-sm font-extrabold text-white">
+                          {reel.author}
+                        </span>
 
-                    <button
-                      type="button"
-                      onClick={() => handleShareReel(reel)}
-                      className="inline-flex items-center gap-1.5 font-bold text-cyan-300 hover:text-cyan-200"
-                    >
-                      <Share2 size={15} />
-                      <span>مشاركة</span>
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleFollowReelAuthor(reel.author)}
+                          className={`shrink-0 rounded-md px-2.5 py-0.5 text-xs font-bold border transition ${
+                            isFollowed
+                              ? 'border-white/30 bg-white/15 text-slate-200'
+                              : 'border-white/70 bg-transparent text-white hover:bg-white/10'
+                          }`}
+                        >
+                          {isFollowed ? 'متابَع' : 'متابعة'}
+                        </button>
+                      </div>
+
+                      <div className="flex items-end gap-1.5 text-xs leading-relaxed text-white/95">
+                        <p className={isExpanded ? '' : 'line-clamp-1 flex-1'}>
+                          {reel.caption}
+                        </p>
+                        {reel.caption.length > 28 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedReelCaptions((prev) => ({
+                                ...prev,
+                                [reel.id]: !prev[reel.id],
+                              }))
+                            }
+                            className="shrink-0 font-bold text-white/80 hover:text-white"
+                          >
+                            {isExpanded ? 'أقل' : 'المزيد'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-center gap-3.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleLikeReel(reel.id)}
+                        className="flex flex-col items-center gap-1 text-white"
+                      >
+                        <ThumbsUp
+                          size={22}
+                          className={isLiked ? 'fill-[#4599FF] text-[#4599FF]' : 'text-white'}
+                        />
+                        <span className="text-[11px] font-bold">
+                          {formatCompactCount(reel.likes)}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReels((prev) =>
+                            prev.map((r) =>
+                              r.id === reel.id ? { ...r, comments: r.comments + 1 } : r
+                            )
+                          )
+                        }
+                        className="flex flex-col items-center gap-1 text-white"
+                      >
+                        <MessageCircle size={22} className="text-white" />
+                        <span className="text-[11px] font-bold">
+                          {formatCompactCount(reel.comments)}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleShareReel(reel)}
+                        className="flex flex-col items-center gap-1 text-white"
+                      >
+                        <Share2 size={22} className="text-white" />
+                        <span className="text-[11px] font-bold">
+                          {formatCompactCount(reel.shares)}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReelNotice(`مقطع من ${reel.author}`);
+                          window.setTimeout(() => setReelNotice(''), 1600);
+                        }}
+                        aria-label="المزيد من الخيارات"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
+                      >
+                        <MoreHorizontal size={20} />
+                      </button>
+                    </div>
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
