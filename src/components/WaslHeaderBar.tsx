@@ -31,11 +31,19 @@ import {
   ChevronDown,
   Eye,
   Plus,
+  Share2,
+  Film,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { activateUser } from '@/store/useAppStore';
 
-export type WaslTabKey = 'feed' | 'chats' | 'contacts' | 'notifications' | 'profile';
+export type WaslTabKey =
+  | 'feed'
+  | 'chats'
+  | 'contacts'
+  | 'notifications'
+  | 'reels'
+  | 'profile';
 
 export interface StoryItem {
   id: string;
@@ -80,6 +88,14 @@ interface SwitchableAccount {
   lastUsedAt: number;
 }
 
+interface ReelEntry {
+  id: string;
+  author: string;
+  caption: string;
+  likes: number;
+  comments: number;
+}
+
 interface WaslHeaderBarProps {
   activeTab: WaslTabKey;
   onSelectTab: (tab: WaslTabKey) => void;
@@ -99,6 +115,23 @@ interface WaslHeaderBarProps {
 const FOUNDER_USER_IDS = new Set<string>([
   '9925c38d-c91d-47b6-9da2-f9042d4142d4',
 ]);
+
+const INITIAL_REELS: ReelEntry[] = [
+  {
+    id: 'reel-1',
+    author: 'فريق وِصل',
+    caption: 'أهلاً بك في ريلز وِصل — مقاطع قصيرة وسريعة للمجتمع.',
+    likes: 24,
+    comments: 5,
+  },
+  {
+    id: 'reel-2',
+    author: 'مجتمع وِصل',
+    caption: 'شارك لحظتك اليومية في ثوانٍ بوضوح وبساطة.',
+    likes: 18,
+    comments: 3,
+  },
+];
 
 export function isVerifiedFounderId(userId?: string | null): boolean {
   if (!userId || typeof userId !== 'string') return false;
@@ -464,6 +497,10 @@ export function WaslHeaderBar({
   const [notifMenuId, setNotifMenuId] = useState<string | null>(null);
   const [notifSearchOpen, setNotifSearchOpen] = useState(false);
   const [notifFilterQuery, setNotifFilterQuery] = useState('');
+
+  const [reels, setReels] = useState<ReelEntry[]>(INITIAL_REELS);
+  const [likedReelIds, setLikedReelIds] = useState<Record<string, boolean>>({});
+  const [reelNotice, setReelNotice] = useState('');
 
   const [tabPulse, setTabPulse] = useState(false);
   const isFirstRenderRef = useRef(true);
@@ -913,6 +950,23 @@ export function WaslHeaderBar({
     writeLocalSavedAccounts(filtered);
   };
 
+  const toggleLikeReel = (reelId: string) => {
+    const alreadyLiked = Boolean(likedReelIds[reelId]);
+    setLikedReelIds((prev) => ({ ...prev, [reelId]: !alreadyLiked }));
+    setReels((prev) =>
+      prev.map((r) =>
+        r.id === reelId
+          ? { ...r, likes: Math.max(0, r.likes + (alreadyLiked ? -1 : 1)) }
+          : r
+      )
+    );
+  };
+
+  const handleShareReel = (reel: ReelEntry) => {
+    setReelNotice(`تمت مشاركة مقطع «${reel.author}»`);
+    window.setTimeout(() => setReelNotice(''), 2000);
+  };
+
   const [editDetailsOpen, setEditDetailsOpen] = useState(false);
   const [editNameInput, setEditNameInput] = useState('');
   const [editError, setEditError] = useState('');
@@ -1313,9 +1367,10 @@ export function WaslHeaderBar({
     {
       key: 'notifications',
       label: 'الإشعارات',
-      icon: <Bell size={18} className="text-current" />,
+      icon: <Bell size={17} className="text-current" />,
       badge: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
     },
+    { key: 'reels', label: 'الريلز', icon: <span>🎬</span> },
   ];
 
   const filteredNotifications = notifications.filter((n) => {
@@ -1836,7 +1891,7 @@ export function WaslHeaderBar({
 
       <nav
         aria-label="أقسام التطبيق"
-        className="relative grid grid-cols-4 bg-[#0A0F1C] border-b border-slate-800"
+        className="relative grid grid-cols-5 bg-[#0A0F1C] border-b border-slate-800"
       >
         {tabPulse && (
           <div className="pointer-events-none absolute top-0 inset-x-0 h-[2px] bg-[#1877F2]" />
@@ -1849,28 +1904,100 @@ export function WaslHeaderBar({
               key={tab.key}
               type="button"
               onClick={() => onSelectTab(tab.key)}
-              className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-1 ${
+              className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-0.5 ${
                 isActive
                   ? 'text-cyan-400 bg-slate-900'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <div className="relative flex items-center justify-center text-lg leading-none">
+              <div className="relative flex items-center justify-center text-base leading-none">
                 {tab.icon}
                 {typeof tab.badge === 'number' && tab.badge > 0 && (
-                  <span className="absolute -top-1.5 -left-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white">
+                  <span className="absolute -top-1.5 -left-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white">
                     {tab.badge}
                   </span>
                 )}
               </div>
-              <span className="text-[11px] font-bold truncate max-w-full">{tab.label}</span>
+              <span className="text-[10px] font-bold truncate max-w-full">{tab.label}</span>
               {isActive && (
-                <span className="absolute bottom-0 inset-x-3 h-0.5 bg-cyan-400" />
+                <span className="absolute bottom-0 inset-x-2 h-0.5 bg-cyan-400" />
               )}
             </button>
           );
         })}
       </nav>
+
+      {activeTab === 'reels' && (
+        <section aria-label="الريلز" className="bg-[#0A0F1C] border-b border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Film size={18} className="text-cyan-400" />
+              <h2 className="text-sm font-black text-white">الريلز</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectTab('feed')}
+              className="text-xs font-bold text-cyan-400 hover:underline"
+            >
+              العودة للعام
+            </button>
+          </div>
+
+          {reelNotice && (
+            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-center text-xs font-bold text-cyan-300">
+              {reelNotice}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {reels.map((reel) => {
+              const isLiked = Boolean(likedReelIds[reel.id]);
+              return (
+                <div
+                  key={reel.id}
+                  className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-white">{reel.author}</span>
+                    <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-bold text-cyan-300">
+                      ريلز
+                    </span>
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-slate-200">{reel.caption}</p>
+
+                  <div className="flex items-center justify-between border-t border-slate-800 pt-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => toggleLikeReel(reel.id)}
+                      className={`inline-flex items-center gap-1.5 font-bold ${
+                        isLiked ? 'text-rose-400' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Heart size={15} className={isLiked ? 'fill-rose-400' : ''} />
+                      <span>{reel.likes}</span>
+                    </button>
+
+                    <span className="inline-flex items-center gap-1.5 text-slate-400">
+                      <MessageCircle size={15} />
+                      <span>{reel.comments}</span>
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => handleShareReel(reel)}
+                      className="inline-flex items-center gap-1.5 font-bold text-cyan-300 hover:text-cyan-200"
+                    >
+                      <Share2 size={15} />
+                      <span>مشاركة</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {activeTab === 'notifications' && (
         <section aria-label="الإشعارات" className="bg-[#0A0F1C] border-b border-slate-800">
