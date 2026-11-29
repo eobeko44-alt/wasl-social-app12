@@ -1,8 +1,29 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Heart, MessageCircle, Send } from 'lucide-react';
 import type { Post } from '@/types';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
+
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+
+function readSwitchedAccount(): { id?: string; name?: string; avatar?: string } | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function formatFacebookTime(rawDate: unknown): string {
   if (!rawDate) return 'الآن';
@@ -39,17 +60,67 @@ export default function PostCard({ post }: { post: Post }) {
   const { toggleLike, addComment, profile } = useAppStore() as Record<string, any>;
   const [showComments, setShowComments] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [switchedAccount, setSwitchedAccount] = useState<{
+    id?: string;
+    name?: string;
+    avatar?: string;
+  } | null>(() => readSwitchedAccount());
+
+  useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        id?: string;
+        name?: string;
+        avatar?: string;
+      }>;
+      const nextDetail = customEvent?.detail;
+      if (nextDetail?.id || nextDetail?.name) {
+        setSwitchedAccount({
+          id: nextDetail.id ? String(nextDetail.id) : undefined,
+          name: nextDetail.name ? String(nextDetail.name).trim() : undefined,
+          avatar:
+            typeof nextDetail.avatar === 'string' && nextDetail.avatar.trim()
+              ? nextDetail.avatar.trim()
+              : undefined,
+        });
+      } else {
+        setSwitchedAccount(readSwitchedAccount());
+      }
+    };
+
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
+    return () => {
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
+    };
+  }, []);
+
+  const activeUserId = switchedAccount?.id || profile?.id || '';
+  const activeUserName = switchedAccount?.name || profile?.name || 'مستخدم وصل';
+  const activeUserAvatar =
+    switchedAccount?.avatar ||
+    profile?.avatar ||
+    profile?.avatarUrl ||
+    profile?.avatar_url ||
+    '';
 
   const p = post as Record<string, any>;
+  const postUserId = String(p.userId || p.author?.id || '');
+  const postAuthorName = String(p.author?.name || p.authorName || '').trim();
+
   const isMe =
-    p.author?.id === 'me' ||
-    (profile?.id && p.userId && String(p.userId) === String(profile.id)) ||
-    String(p.authorHandle || p.author?.username || '').replace(/^@/, '') ===
-      String(profile?.username || '').replace(/^@/, '') ||
-    String(p.authorHandle || p.author?.username || '') === '@you';
+    (activeUserId && postUserId && postUserId === String(activeUserId)) ||
+    (!postUserId &&
+      postAuthorName &&
+      activeUserName &&
+      postAuthorName === String(activeUserName).trim()) ||
+    (!switchedAccount?.id &&
+      (p.author?.id === 'me' ||
+        String(p.authorHandle || p.author?.username || '').replace(/^@/, '') ===
+          String(profile?.username || '').replace(/^@/, '') ||
+        String(p.authorHandle || p.author?.username || '') === '@you'));
 
   const authorName = String(
-    p.author?.name || p.authorName || (isMe ? profile?.name : '') || 'مستخدم وصل'
+    postAuthorName || (isMe ? activeUserName : '') || 'مستخدم وصل'
   );
   const rawHandle = String(
     p.author?.username || p.authorHandle || (isMe ? profile?.username : '') || '@wasl_user'
@@ -59,7 +130,7 @@ export default function PostCard({ post }: { post: Post }) {
   const avatarSrc = String(
     p.authorAvatar ||
       p.author?.avatar ||
-      (isMe ? profile?.avatar || profile?.avatarUrl || profile?.avatar_url : '') ||
+      (isMe ? activeUserAvatar : '') ||
       ''
   ).trim();
 
