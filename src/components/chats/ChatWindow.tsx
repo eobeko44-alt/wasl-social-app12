@@ -16,11 +16,29 @@ interface ChatWindowProps {
   currentUserId?: string | null;
 }
 
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+
+function readSwitchedAccountId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.id === 'string' && parsed.id.trim()
+      ? parsed.id.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ChatWindow({
   onBack,
   currentUserId: externalUserId,
 }: ChatWindowProps) {
   const { conversations, activeConversationId, sendMessage, profile } = useAppStore();
+  const [switchedUserId, setSwitchedUserId] = useState<string | null>(() =>
+    readSwitchedAccountId()
+  );
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -36,16 +54,40 @@ export default function ChatWindow({
   const peerAvatar = activeConv?.user?.avatar ?? '';
   const peerOnline = Boolean(activeConv?.user?.isOnline);
 
-  const [myUserId, setMyUserId] = useState<string | null>(externalUserId ?? profile?.id ?? null);
-  const [messages, setMessages] = useState<PersistentMessage[]>(() => {
-    const uid = externalUserId ?? profile?.id ?? null;
-    return uid && peerId ? readCachedMessages(uid, peerId) : [];
-  });
+  const effectiveInitialUid =
+    switchedUserId ?? externalUserId ?? profile?.id ?? null;
+
+  const [myUserId, setMyUserId] = useState<string | null>(effectiveInitialUid);
+  const [messages, setMessages] = useState<PersistentMessage[]>(() =>
+    effectiveInitialUid && peerId ? readCachedMessages(effectiveInitialUid, peerId) : []
+  );
   const [inputText, setInputText] = useState('');
   const [notice, setNotice] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{ id?: string }>;
+      const nextId =
+        customEvent?.detail?.id && String(customEvent.detail.id).trim()
+          ? String(customEvent.detail.id).trim()
+          : readSwitchedAccountId();
+      setSwitchedUserId(nextId);
+      setMyUserId(nextId ?? externalUserId ?? profile?.id ?? null);
+      setNotice('');
+    };
+
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
+    return () => {
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
+    };
+  }, [externalUserId, profile?.id]);
+
+  useEffect(() => {
+    if (switchedUserId) {
+      setMyUserId(switchedUserId);
+      return;
+    }
     if (externalUserId) {
       setMyUserId(externalUserId);
       return;
@@ -60,7 +102,7 @@ export default function ChatWindow({
     return () => {
       active = false;
     };
-  }, [externalUserId, profile?.id, myUserId]);
+  }, [switchedUserId, externalUserId, profile?.id, myUserId]);
 
   useEffect(() => {
     if (!activeConv) {
@@ -150,7 +192,6 @@ export default function ChatWindow({
     setInputText('');
     setMessages((prev) => [...prev, optimisticMsg]);
 
-    // تحديث الـ store حتى تظهر الرسالة فوراً في ChatList بدل «ابدأ المحادثة الآن»
     sendMessage(activeConv.id, trimmed);
 
     void (async () => {
