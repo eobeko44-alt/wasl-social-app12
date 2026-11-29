@@ -194,10 +194,16 @@ export default function App() {
   const [checking, setChecking] = useState(true);
   const [tab, setTab] = useState<Tab>('feed');
   const [composerOpen, setComposerOpen] = useState(false);
-  const [activeUserName, setActiveUserName] = useState<string>('');
-  const [activeUserAvatar, setActiveUserAvatar] = useState<string>('');
+  const [activeUserName, setActiveUserName] = useState<string>(() => {
+    const switched = readSwitchedAccountFromStorage();
+    return switched?.name || '';
+  });
+  const [activeUserAvatar, setActiveUserAvatar] = useState<string>(() => {
+    const switched = readSwitchedAccountFromStorage();
+    return switched?.avatar || '';
+  });
 
-  const activeUidRef = useRef<string | null>(null);
+  const activeUidRef = useRef<string | null>(readSwitchedAccountFromStorage()?.id || null);
 
   const store = useAppStore();
   const profile = store.profile || {};
@@ -281,6 +287,7 @@ export default function App() {
   const themeStripRef = useRef<HTMLDivElement | null>(null);
 
   const hydrateProfileInBackground = async (uid: string, baseName: string, baseAvatar?: string) => {
+    if (uid.startsWith('acc-') || uid.startsWith('user-')) return;
     try {
       const { data: prof } = await supabase
         .from('profiles')
