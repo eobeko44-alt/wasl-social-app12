@@ -1,7 +1,22 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, CheckCheck, Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
+
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+
+function readSwitchedAccountId(): string | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.id === 'string' && parsed.id.trim()
+      ? parsed.id.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function ChatList({
   className = '',
@@ -10,8 +25,31 @@ export default function ChatList({
   className?: string;
   onOpen?: (id: string) => void;
 }) {
-  const { conversations, activeConversationId, openConversation } = useAppStore();
+  const { conversations, activeConversationId, openConversation, profile } =
+    useAppStore() as Record<string, any>;
   const [query, setQuery] = useState('');
+  const [switchedUserId, setSwitchedUserId] = useState<string | null>(() =>
+    readSwitchedAccountId()
+  );
+
+  useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{ id?: string }>;
+      const nextId =
+        customEvent?.detail?.id && String(customEvent.detail.id).trim()
+          ? String(customEvent.detail.id).trim()
+          : readSwitchedAccountId();
+      setSwitchedUserId(nextId);
+      setQuery('');
+    };
+
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
+    return () => {
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
+    };
+  }, []);
+
+  const currentUserId = switchedUserId || profile?.id || null;
 
   const handleOpen = useCallback(
     (id: string) => {
@@ -21,22 +59,29 @@ export default function ChatList({
     [openConversation, onOpen]
   );
 
+  const safeConversations: any[] = Array.isArray(conversations) ? conversations : [];
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
-      (c) =>
+    if (!q) return safeConversations;
+    return safeConversations.filter(
+      (c: any) =>
         (c.user?.name || '').toLowerCase().includes(q) ||
         (c.user?.username || '').toLowerCase().includes(q)
     );
-  }, [conversations, query]);
+  }, [safeConversations, query]);
 
   return (
-    <aside className={`flex h-full flex-col border-slate-800 md:w-80 md:border-e lg:w-96 ${className}`}>
+    <aside
+      className={`flex h-full flex-col border-slate-800 md:w-80 md:border-e lg:w-96 ${className}`}
+    >
       <div className="space-y-3 p-4">
         <h2 className="text-xl font-bold text-white">المحادثات</h2>
         <div className="relative">
-          <Search size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+          <Search
+            size={16}
+            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500"
+          />
           <input
             type="text"
             value={query}
@@ -49,12 +94,17 @@ export default function ChatList({
 
       <div className="flex-1 overflow-y-auto px-2 pb-4">
         {filtered.length === 0 && (
-          <p className="px-4 py-8 text-center text-sm text-slate-500">لا توجد محادثات مطابقة</p>
+          <p className="px-4 py-8 text-center text-sm text-slate-500">
+            لا توجد محادثات مطابقة
+          </p>
         )}
-        {filtered.map((conv) => {
-          const last = conv.messages[conv.messages.length - 1] as any;
+        {filtered.map((conv: any) => {
+          const msgs = Array.isArray(conv.messages) ? conv.messages : [];
+          const last = msgs[msgs.length - 1] as any;
           const active = conv.id === activeConversationId;
-          const isFromMe = last?.senderId === 'me';
+          const isFromMe =
+            last?.senderId === 'me' ||
+            (currentUserId && last?.senderId && String(last.senderId) === String(currentUserId));
           const isRead = Boolean(
             last?.isRead ??
               last?.is_read ??
@@ -80,8 +130,9 @@ export default function ChatList({
                   {conv.user?.name || 'مستخدم وِصل'}
                 </p>
                 <div className="flex items-center gap-1.5 min-w-0">
-                  {last && isFromMe && (
-                    isRead ? (
+                  {last &&
+                    isFromMe &&
+                    (isRead ? (
                       <span
                         title="تمت القراءة"
                         aria-label="تمت القراءة"
@@ -97,14 +148,15 @@ export default function ChatList({
                       >
                         <Check size={14} className="text-slate-400" />
                       </span>
-                    )
-                  )}
+                    ))}
                   <p
                     className={`truncate text-xs ${
                       isFromMe ? 'text-slate-400' : 'text-slate-500'
                     }`}
                   >
-                    {last ? `${isFromMe ? 'أنت: ' : ''}${last.text}` : 'ابدأ المحادثة الآن'}
+                    {last
+                      ? `${isFromMe ? 'أنت: ' : ''}${last.text ?? last.body ?? ''}`
+                      : 'ابدأ المحادثة الآن'}
                   </p>
                 </div>
               </div>
