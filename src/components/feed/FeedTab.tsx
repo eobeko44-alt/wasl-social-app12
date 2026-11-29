@@ -193,11 +193,32 @@ interface FeedTabProps {
   }) => void;
 }
 
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+
 let cachedFeedPosts: FeedPostItem[] | null = null;
 let lastFeedFetchedAt = 0;
 const FEED_CACHE_TTL_MS = 20_000;
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😍', '😢', '👏', '🔥', '🙌'];
+
+function readSwitchedAccount(): { id?: string; name?: string; avatar?: string } | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function parseTimestamp(iso?: unknown): number {
   if (typeof iso === 'number' && Number.isFinite(iso)) return iso;
@@ -332,13 +353,24 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     () => (Array.isArray(store?.posts) ? store.posts : []),
     [store?.posts]
   );
-  const currentUserName =
-    (typeof store?.profile?.name === 'string' && store.profile.name.trim()) || 'حساب وِصل';
-  const currentUserAvatar =
+
+  const [switchedAccount, setSwitchedAccount] = useState<{
+    id?: string;
+    name?: string;
+    avatar?: string;
+  } | null>(() => readSwitchedAccount());
+
+  const storeUserName =
+    (typeof store?.profile?.name === 'string' && store.profile.name.trim()) || '';
+  const storeUserAvatar =
     (typeof store?.profile?.avatar === 'string' && store.profile.avatar.trim()) || undefined;
-  const activeAccountKey = `${currentUserName}|${
-    (store as any)?.currentUser?.id || (store as any)?.user?.id || ''
-  }`;
+  const storeUserId =
+    (store as any)?.currentUser?.id || (store as any)?.user?.id || '';
+
+  const currentUserName = switchedAccount?.name || storeUserName || 'حساب وِصل';
+  const currentUserAvatar = switchedAccount?.avatar || storeUserAvatar;
+  const effectiveUserId = switchedAccount?.id || storeUserId || '';
+  const activeAccountKey = `${currentUserName}|${effectiveUserId}`;
 
   const [posts, setPosts] = useState<FeedPostItem[]>(() => cachedFeedPosts || []);
   const [loading, setLoading] = useState<boolean>(() => !cachedFeedPosts);
@@ -377,6 +409,38 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        id?: string;
+        name?: string;
+        avatar?: string;
+      }>;
+      const nextDetail = customEvent?.detail;
+      if (nextDetail?.id || nextDetail?.name) {
+        setSwitchedAccount({
+          id: nextDetail.id ? String(nextDetail.id) : undefined,
+          name: nextDetail.name ? String(nextDetail.name).trim() : undefined,
+          avatar:
+            typeof nextDetail.avatar === 'string' && nextDetail.avatar.trim()
+              ? nextDetail.avatar.trim()
+              : undefined,
+        });
+      } else {
+        setSwitchedAccount(readSwitchedAccount());
+      }
+      setActiveSheetPostId(null);
+      setMenuPostId(null);
+      setShowExtraOptions(false);
+      setSelectedUserProfile(null);
+    };
+
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
+    return () => {
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
     };
   }, []);
 
@@ -650,11 +714,12 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     type: 'like' | 'comment',
     previewText?: string
   ) => {
-    if (!targetPost.userId || !currentUid || targetPost.userId === currentUid) return;
+    const actorUid = effectiveUserId || currentUid;
+    if (!targetPost.userId || !actorUid || targetPost.userId === actorUid) return;
     try {
       await supabase.from('notifications').insert({
         user_id: targetPost.userId,
-        sender_id: currentUid,
+        sender_id: actorUid,
         actor_name: currentUserName,
         actor_avatar: currentUserAvatar || null,
         type,
@@ -749,12 +814,14 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     const cleaned = newCommentText.trim();
     if (!cleaned) return;
 
+    const actorUid = effectiveUserId || currentUid;
+
     if (replyingToComment) {
       const targetCommentId = replyingToComment.commentId;
       const newReply: CommentReplyItem = {
         id: `rpl-${Date.now()}`,
         author: currentUserName,
-        authorId: currentUid,
+        authorId: actorUid,
         avatar: currentUserAvatar,
         text: cleaned,
         createdAt: 'الآن',
@@ -785,7 +852,7 @@ export default function FeedTab({ onOpenUserProfile }: FeedTabProps = {}) {
     const newComment: PostCommentItem = {
       id: `cmt-${Date.now()}`,
       author: currentUserName,
-      authorId: currentUid,
+      authorId: actorUid,
       avatar: currentUserAvatar,
       text: cleaned,
       createdAt: 'الآن',
