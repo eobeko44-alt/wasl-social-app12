@@ -194,6 +194,7 @@ export default function App() {
   const [checking, setChecking] = useState(true);
   const [tab, setTab] = useState<Tab>('feed');
   const [composerOpen, setComposerOpen] = useState(false);
+  const [accountSwitchEpoch, setAccountSwitchEpoch] = useState(0);
   const [activeUserName, setActiveUserName] = useState<string>(() => {
     const switched = readSwitchedAccountFromStorage();
     return switched?.name || '';
@@ -295,9 +296,10 @@ export default function App() {
         .eq('id', uid)
         .maybeSingle();
 
+      const switched = readSwitchedAccountFromStorage();
+      if (switched && switched.id !== uid) return;
       if (activeUidRef.current !== uid) return;
 
-      const switched = readSwitchedAccountFromStorage();
       const resolvedName =
         (switched?.id === uid && switched?.name) ||
         (prof?.full_name && typeof prof.full_name === 'string' && prof.full_name.trim()
@@ -326,9 +328,24 @@ export default function App() {
 
   const applySessionFast = (nextSession: Session | null) => {
     const switched = readSwitchedAccountFromStorage();
-    const nextUid = switched?.id || nextSession?.user?.id || null;
 
-    if (!nextSession && !switched) {
+    if (switched?.id && switched?.name) {
+      if (nextSession) {
+        setSession(nextSession);
+      }
+      activeUidRef.current = switched.id;
+      setActiveUserName(switched.name);
+      setActiveUserAvatar(switched.avatar || '');
+      const cleanHandle = switched.name.toLowerCase().replace(/[^a-z0-9_]/g, '');
+      activateUser(switched.id, {
+        name: switched.name,
+        username: cleanHandle ? `@${cleanHandle}` : '@user',
+        ...(switched.avatar ? { avatar: switched.avatar } : {}),
+      });
+      return;
+    }
+
+    if (!nextSession) {
       activeUidRef.current = null;
       setSession(null);
       setActiveUserName('');
@@ -337,36 +354,24 @@ export default function App() {
       return;
     }
 
-    if (nextSession) {
-      setSession(nextSession);
-    }
-
-    if (!nextUid) {
-      activeUidRef.current = null;
-      setActiveUserName('');
-      setActiveUserAvatar('');
-      deactivateUser();
-      return;
-    }
-
-    const baseIdentity = nextSession ? getFallbackIdentity(nextSession) : null;
-    const resolvedName =
-      (switched?.id === nextUid && switched?.name) || baseIdentity?.name || 'حساب وِصل';
-    const resolvedAvatar =
-      (switched?.id === nextUid && switched?.avatar) || baseIdentity?.avatar || '';
+    setSession(nextSession);
+    const nextUid = nextSession.user.id;
+    const baseIdentity = getFallbackIdentity(nextSession);
+    const resolvedName = baseIdentity.name || 'حساب وِصل';
+    const resolvedAvatar = baseIdentity.avatar || '';
     const cleanHandle = resolvedName.toLowerCase().replace(/[^a-z0-9_]/g, '');
 
     const isNewUser = activeUidRef.current !== nextUid;
     activeUidRef.current = nextUid;
 
-    if (isNewUser || switched) {
+    if (isNewUser) {
       setActiveUserName(resolvedName);
       setActiveUserAvatar(resolvedAvatar);
       activateUser(nextUid, {
         name: resolvedName,
         username: cleanHandle ? `@${cleanHandle}` : '@user',
         ...(resolvedAvatar ? { avatar: resolvedAvatar } : {}),
-        ...(baseIdentity?.phone ? { phone: baseIdentity.phone } : {}),
+        ...(baseIdentity.phone ? { phone: baseIdentity.phone } : {}),
       });
     }
 
@@ -396,6 +401,8 @@ export default function App() {
       activeUidRef.current = detail.id;
       setActiveUserName(detail.name);
       setActiveUserAvatar(detail.avatar || '');
+      setComposerOpen(false);
+      setAccountSwitchEpoch((n) => n + 1);
 
       const cleanHandle = detail.name.toLowerCase().replace(/[^a-z0-9_]/g, '');
       activateUser(detail.id, {
@@ -490,7 +497,7 @@ export default function App() {
     const fileToUpload = selectedFile;
     const authorNameSnapshot = displayName;
     const authorHandleSnapshot = displayHandle;
-    const userIdSnapshot = session?.user?.id ?? activeUidRef.current ?? null;
+    const userIdSnapshot = activeUidRef.current ?? session?.user?.id ?? null;
     const localId = `post-${Date.now()}`;
 
     if (createPost) {
@@ -654,6 +661,7 @@ export default function App() {
       />
 
       <WaslHeaderBar
+        key={`header-${accountSwitchEpoch}`}
         activeTab={tab as WaslTabKey}
         onSelectTab={(t) => handleSelectTab(t as Tab)}
         currentUserName={displayName}
@@ -666,16 +674,17 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-3 py-4">
         <TabErrorBoundary onReset={() => setTab('feed')}>
-          {tab === 'feed' && <FeedTab />}
-          {tab === 'chats' && <ChatsTab />}
+          {tab === 'feed' && <FeedTab key={`feed-${accountSwitchEpoch}`} />}
+          {tab === 'chats' && <ChatsTab key={`chats-${accountSwitchEpoch}`} />}
           {tab === 'contacts' && (
             <FriendsTab
+              key={`contacts-${accountSwitchEpoch}`}
               onOpenChatWithUser={(userId, userName) =>
                 handleOpenChatForUser(userId, userName)
               }
             />
           )}
-          {tab === 'profile' && <ProfileTab />}
+          {tab === 'profile' && <ProfileTab key={`profile-${accountSwitchEpoch}`} />}
         </TabErrorBoundary>
       </main>
 
