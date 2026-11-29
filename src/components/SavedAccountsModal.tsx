@@ -21,13 +21,18 @@ const SAVED_ACCOUNTS_KEY = 'wasl_saved_accounts_v1';
 
 function broadcastActiveAccount(account: SavedAccountItem) {
   const payload = {
-    id: String(account.id),
+    id: String(account.id || '').trim(),
     name: String(account.name || 'مستخدم وِصل').trim(),
-    avatar: typeof account.avatar === 'string' && account.avatar.trim() ? account.avatar.trim() : undefined,
+    avatar:
+      typeof account.avatar === 'string' && account.avatar.trim()
+        ? account.avatar.trim()
+        : undefined,
     cover: typeof (account as any).cover === 'string' ? (account as any).cover : undefined,
     bio: typeof (account as any).bio === 'string' ? (account as any).bio : undefined,
     city: typeof (account as any).city === 'string' ? (account as any).city : undefined,
   };
+
+  if (!payload.id) return;
 
   try {
     localStorage.setItem(ACTIVE_SWITCHED_ACCOUNT_KEY, JSON.stringify(payload));
@@ -46,10 +51,14 @@ function broadcastActiveAccount(account: SavedAccountItem) {
       ...safeList.filter((item: any) => String(item?.id) !== payload.id),
     ].slice(0, 15);
     localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(nextSaved));
-
-    window.dispatchEvent(new CustomEvent('wasl:account-switched', { detail: payload }));
   } catch {
     // تجاهل أخطاء التخزين المحلي
+  }
+
+  try {
+    window.dispatchEvent(new CustomEvent('wasl:account-switched', { detail: payload }));
+  } catch {
+    // تجاهل أخطاء بث الحدث
   }
 }
 
@@ -76,20 +85,15 @@ export function SavedAccountsModal({
 
   if (!open) return null;
 
-  const handleSelect = async (account: SavedAccountItem) => {
+  const handleSelect = (account: SavedAccountItem) => {
     if (manageMode) return;
     broadcastActiveAccount(account);
     onSelectAccount(account);
     onClose();
 
-    try {
-      const updated = await saveAccountToDevice(account);
-      if (Array.isArray(updated) && updated.length > 0) {
-        setAccounts(updated);
-      }
-    } catch {
+    void saveAccountToDevice(account).catch(() => {
       // يظل التبديل الفوري نافذاً
-    }
+    });
   };
 
   const handleDelete = async (id: string) => {
@@ -167,11 +171,11 @@ export function SavedAccountsModal({
           accounts.map((acc) => (
             <div
               key={acc.id}
-              onClick={() => void handleSelect(acc)}
+              onClick={() => handleSelect(acc)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') void handleSelect(acc);
+                if (e.key === 'Enter' || e.key === ' ') handleSelect(acc);
               }}
               className="flex items-center justify-between rounded-2xl border border-white/15 bg-[#242526] px-4 py-3.5 shadow-sm hover:bg-[#2d2f31] active:scale-[0.99] transition cursor-pointer"
             >
