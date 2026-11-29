@@ -90,13 +90,15 @@ interface SwitchableAccount {
 
 interface ReelEntry {
   id: string;
+  user_id?: string | null;
   author: string;
   authorAvatar?: string;
   caption: string;
   likes: number;
   comments: number;
   shares: number;
-  videoUrl?: string;
+  videoUrl: string;
+  created_at?: string;
 }
 
 interface WaslHeaderBarProps {
@@ -119,24 +121,7 @@ const FOUNDER_USER_IDS = new Set<string>([
   '9925c38d-c91d-47b6-9da2-f9042d4142d4',
 ]);
 
-const INITIAL_REELS: ReelEntry[] = [
-  {
-    id: 'reel-1',
-    author: 'فريق وِصل',
-    caption: 'أهلاً بك في ريلز وِصل — مقاطع قصيرة وسريعة للمجتمع وتجارب الألعاب.',
-    likes: 93000,
-    comments: 961,
-    shares: 783,
-  },
-  {
-    id: 'reel-2',
-    author: 'مجتمع وِصل',
-    caption: 'شارك لحظتك اليومية في ثوانٍ بوضوح وبساطة مع أصدقائك في وِصل.',
-    likes: 4200,
-    comments: 128,
-    shares: 94,
-  },
-];
+const REELS_LOCAL_CACHE_KEY = 'wasl_persisted_reels_v1';
 
 function formatCompactCount(num: number): string {
   if (num >= 1000000) {
@@ -284,6 +269,49 @@ function isValidAvatarUrl(url?: string | null): boolean {
     trimmed.startsWith('blob:') ||
     trimmed.startsWith('/')
   );
+}
+
+function readCachedReels(): ReelEntry[] {
+  try {
+    const raw = localStorage.getItem(REELS_LOCAL_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item: any) =>
+          item &&
+          typeof item.videoUrl === 'string' &&
+          (item.videoUrl.startsWith('http://') || item.videoUrl.startsWith('https://'))
+      )
+      .map((item: any, idx: number) => ({
+        id: String(item.id || `reel-cached-${idx}`),
+        user_id: item.user_id || null,
+        author: String(item.author || 'مستخدم وِصل').trim() || 'مستخدم وِصل',
+        authorAvatar: isValidAvatarUrl(item.authorAvatar)
+          ? String(item.authorAvatar).trim()
+          : undefined,
+        caption: String(item.caption || 'مقطع ريلز').trim() || 'مقطع ريلز',
+        likes: typeof item.likes === 'number' ? item.likes : 0,
+        comments: typeof item.comments === 'number' ? item.comments : 0,
+        shares: typeof item.shares === 'number' ? item.shares : 0,
+        videoUrl: String(item.videoUrl).trim(),
+        created_at: item.created_at,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedReels(list: ReelEntry[]): void {
+  try {
+    const permanentOnly = list.filter(
+      (r) => r.videoUrl.startsWith('http://') || r.videoUrl.startsWith('https://')
+    );
+    localStorage.setItem(REELS_LOCAL_CACHE_KEY, JSON.stringify(permanentOnly.slice(0, 30)));
+  } catch {
+    // تجاهل
+  }
 }
 
 function formatNotificationTime(isoDate: string): string {
@@ -513,13 +541,19 @@ export function WaslHeaderBar({
   const [notifSearchOpen, setNotifSearchOpen] = useState(false);
   const [notifFilterQuery, setNotifFilterQuery] = useState('');
 
-  const [reels, setReels] = useState<ReelEntry[]>(INITIAL_REELS);
+  const [reels, setReels] = useState<ReelEntry[]>(() => readCachedReels());
+  const [loadingReels, setLoadingReels] = useState(false);
+  const [uploadingReel, setUploadingReel] = useState(false);
   const [likedReelIds, setLikedReelIds] = useState<Record<string, boolean>>({});
   const [followedReelAuthors, setFollowedReelAuthors] = useState<Record<string, boolean>>({});
   const [expandedReelCaptions, setExpandedReelCaptions] = useState<Record<string, boolean>>({});
   const [reelSearchOpen, setReelSearchOpen] = useState(false);
   const [reelFilterQuery, setReelFilterQuery] = useState('');
   const [reelNotice, setReelNotice] = useState('');
+  const [activePlayingReelId, setActivePlayingReelId] = useState<string | null>(null);
+
+  const videoRefsMap = useRef<Record<string, HTMLVideoElement | null>>({});
+  const reelArticleRefsMap = useRef<Record<string, HTMLElement | null>>({});
 
   const [tabPulse, setTabPulse] = useState(false);
   const isFirstRenderRef = useRef(true);
@@ -618,6 +652,285 @@ export function WaslHeaderBar({
     ? (overrideAvatar || userAvatar)!.trim()
     : undefined;
   const isCurrentUserVerified = isVerifiedFounderId(currentUid);
+
+  const mapDbReelRow = (row: any): ReelEntry | null => {
+    const vUrl = typeof row?.video_url === 'string' ? row.video_url.trim() : '';
+    if (!vUrl) return null;
+    return {
+      id: String(row.id),
+      user_id: row.user_id ? String(row.user_id) : null,
+      author:
+        typeof row.author_name === 'string' && row.author_name.trim()
+          ? row.author_name.trim()
+          : 'مستخدم وِصل',
+      authorAvatar: isValidAvatarUrl(row.author_avatar)
+        ? String(row.author_avatar).trim()
+        : undefined,
+      caption:
+        typeof row.caption === 'string' && row.caption.trim()
+          ? row.caption.trim()
+          : 'مقطع ريلز',
+      likes: typeof row.likes_count === 'number' ? row.likes_count : 0,
+      comments: typeof row.comments_count === 'number' ? row.comments_count : 0,
+      shares: typeof row.shares_count === 'number' ? row.shares_count : 0,
+      videoUrl: vUrl,
+      created_at: row.created_at,
+    };
+  };
+
+  const fetchPersistedReels = async () => {
+    setLoadingReels(true);
+    try {
+      const { data, error } = await supabase
+        .from('reels')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(40);
+
+      if (!error && Array.isArray(data)) {
+        const mapped = data
+          .map(mapDbReelRow)
+          .filter((item): item is ReelEntry => item !== null);
+        setReels(mapped);
+        writeCachedReels(mapped);
+      }
+    } catch {
+      // نبقي على الكاش المحلي في حال انقطاع الاتصال
+    } finally {
+      setLoadingReels(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchPersistedReels();
+
+    const channel = supabase
+      .channel('wasl-reels-realtime')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'reels',
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const incoming = mapDbReelRow(payload.new);
+            if (!incoming) return;
+            setReels((prev) => {
+              const withoutTempOrDup = prev.filter(
+                (r) => r.id !== incoming.id && r.videoUrl !== incoming.videoUrl
+              );
+              const next = [incoming, ...withoutTempOrDup];
+              writeCachedReels(next);
+              return next;
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = mapDbReelRow(payload.new);
+            if (!updated) return;
+            setReels((prev) => {
+              const next = prev.map((r) => (r.id === updated.id ? updated : r));
+              writeCachedReels(next);
+              return next;
+            });
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = (payload.old as { id?: string })?.id;
+            if (!deletedId) return;
+            setReels((prev) => {
+              const next = prev.filter((r) => r.id !== String(deletedId));
+              writeCachedReels(next);
+              return next;
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [currentUid]);
+
+  useEffect(() => {
+    if (activeTab === 'reels') {
+      void fetchPersistedReels();
+    } else {
+      Object.values(videoRefsMap.current).forEach((vid) => {
+        if (vid && !vid.paused) {
+          vid.pause();
+        }
+      });
+      setActivePlayingReelId(null);
+    }
+  }, [activeTab]);
+
+  const pauseAllOtherReels = (keepReelId: string | null) => {
+    Object.entries(videoRefsMap.current).forEach(([id, vid]) => {
+      if (vid && id !== keepReelId && !vid.paused) {
+        vid.pause();
+      }
+    });
+  };
+
+  const focusAndPlayReel = (reelId: string) => {
+    pauseAllOtherReels(reelId);
+    setActivePlayingReelId(reelId);
+    const targetVid = videoRefsMap.current[reelId];
+    if (targetVid && targetVid.paused) {
+      void targetVid.play().catch(() => {
+        // بعض المتصفحات تتطلب تفاعل المستخدم المباشر لتشغيل الصوت
+      });
+    }
+  };
+
+  const filteredReels = reels.filter((r) => {
+    const q = reelFilterQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.author.toLowerCase().includes(q) || r.caption.toLowerCase().includes(q)
+    );
+  });
+
+  useEffect(() => {
+    if (activeTab !== 'reels' || filteredReels.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestId: string | null = null;
+        let bestRatio = 0.55;
+
+        entries.forEach((entry) => {
+          const rid = entry.target.getAttribute('data-reel-id');
+          if (!rid) return;
+          if (entry.isIntersecting && entry.intersectionRatio >= bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            bestId = rid;
+          }
+        });
+
+        if (bestId) {
+          pauseAllOtherReels(bestId);
+          setActivePlayingReelId(bestId);
+          const el = videoRefsMap.current[bestId];
+          if (el && el.paused) {
+            void el.play().catch(() => {
+              // تجاهل إذا منع المتصفح التشغيل التلقائي
+            });
+          }
+        }
+      },
+      { threshold: [0.25, 0.55, 0.8] }
+    );
+
+    filteredReels.forEach((reel) => {
+      const node = reelArticleRefsMap.current[reel.id];
+      if (node) observer.observe(node);
+    });
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeTab, filteredReels]);
+
+  const handleUploadReelFile = async (file: File) => {
+    if (!file || uploadingReel) return;
+    setUploadingReel(true);
+    setReelNotice('جاري رفع مقطع الريلز...');
+
+    const cleanCaption = file.name.replace(/\.[^/.]+$/, '').trim() || 'مقطع ريلز';
+    const tempId = `reel-local-${Date.now()}`;
+    const previewUrl = URL.createObjectURL(file);
+
+    pauseAllOtherReels(tempId);
+    setActivePlayingReelId(tempId);
+
+    const optimisticEntry: ReelEntry = {
+      id: tempId,
+      user_id: currentUid,
+      author: effectiveName || 'مستخدم وِصل',
+      authorAvatar: effectiveAvatar,
+      caption: cleanCaption,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      videoUrl: previewUrl,
+    };
+
+    setReels((prev) => [optimisticEntry, ...prev]);
+
+    try {
+      const uidFolder = currentUid || 'public';
+      const rawExt = (file.name.split('.').pop() || 'mp4').replace(/[^a-zA-Z0-9]/g, '');
+      const storagePath = `reels/${uidFolder}/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}.${rawExt || 'mp4'}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from(MEDIA_BUCKET)
+        .upload(storagePath, file, {
+          contentType: file.type || 'video/mp4',
+          upsert: false,
+        });
+
+      if (uploadError) {
+        setReelNotice('تعذر رفع الفيديو إلى التخزين السحابي، تأكد من صلاحيات Bucket.');
+        window.setTimeout(() => setReelNotice(''), 3000);
+        return;
+      }
+
+      const { data: pubData } = supabase.storage
+        .from(MEDIA_BUCKET)
+        .getPublicUrl(storagePath);
+
+      const permanentUrl = pubData?.publicUrl || '';
+      if (!permanentUrl) {
+        setReelNotice('تعذر الحصول على رابط الفيديو بعد الرفع');
+        window.setTimeout(() => setReelNotice(''), 2500);
+        return;
+      }
+
+      const { data: insertedRow, error: insertError } = await supabase
+        .from('reels')
+        .insert({
+          user_id: currentUid,
+          author_name: effectiveName || 'مستخدم وِصل',
+          author_avatar: effectiveAvatar || null,
+          caption: cleanCaption,
+          video_url: permanentUrl,
+          likes_count: 0,
+          comments_count: 0,
+          shares_count: 0,
+        })
+        .select('*')
+        .maybeSingle();
+
+      const savedReel: ReelEntry =
+        (!insertError && insertedRow && mapDbReelRow(insertedRow)) || {
+          ...optimisticEntry,
+          id: insertedRow?.id ? String(insertedRow.id) : tempId,
+          videoUrl: permanentUrl,
+        };
+
+      setReels((prev) => {
+        const next = [
+          savedReel,
+          ...prev.filter((r) => r.id !== tempId && r.id !== savedReel.id),
+        ];
+        writeCachedReels(next);
+        return next;
+      });
+
+      setActivePlayingReelId(savedReel.id);
+      pauseAllOtherReels(savedReel.id);
+      setReelNotice('تم نشر مقطع الريلز وحفظه لجميع الحسابات');
+      window.setTimeout(() => setReelNotice(''), 2200);
+    } catch {
+      setReelNotice('حدث خطأ أثناء رفع الفيديو');
+      window.setTimeout(() => setReelNotice(''), 2500);
+    } finally {
+      setUploadingReel(false);
+    }
+  };
 
   useEffect(() => {
     const cleanName = (effectiveName || '').trim();
@@ -969,16 +1282,22 @@ export function WaslHeaderBar({
     writeLocalSavedAccounts(filtered);
   };
 
-  const toggleLikeReel = (reelId: string) => {
-    const alreadyLiked = Boolean(likedReelIds[reelId]);
-    setLikedReelIds((prev) => ({ ...prev, [reelId]: !alreadyLiked }));
-    setReels((prev) =>
-      prev.map((r) =>
-        r.id === reelId
-          ? { ...r, likes: Math.max(0, r.likes + (alreadyLiked ? -1 : 1)) }
-          : r
-      )
-    );
+  const toggleLikeReel = (reel: ReelEntry) => {
+    const alreadyLiked = Boolean(likedReelIds[reel.id]);
+    const nextLikes = Math.max(0, reel.likes + (alreadyLiked ? -1 : 1));
+    setLikedReelIds((prev) => ({ ...prev, [reel.id]: !alreadyLiked }));
+    setReels((prev) => {
+      const next = prev.map((r) => (r.id === reel.id ? { ...r, likes: nextLikes } : r));
+      writeCachedReels(next);
+      return next;
+    });
+
+    if (!reel.id.startsWith('reel-local-')) {
+      void supabase
+        .from('reels')
+        .update({ likes_count: nextLikes })
+        .eq('id', reel.id);
+    }
   };
 
   const toggleFollowReelAuthor = (author: string) => {
@@ -991,11 +1310,21 @@ export function WaslHeaderBar({
   };
 
   const handleShareReel = (reel: ReelEntry) => {
-    setReels((prev) =>
-      prev.map((r) => (r.id === reel.id ? { ...r, shares: r.shares + 1 } : r))
-    );
+    const nextShares = reel.shares + 1;
+    setReels((prev) => {
+      const next = prev.map((r) => (r.id === reel.id ? { ...r, shares: nextShares } : r));
+      writeCachedReels(next);
+      return next;
+    });
     setReelNotice(`تمت مشاركة مقطع «${reel.author}»`);
     window.setTimeout(() => setReelNotice(''), 2000);
+
+    if (!reel.id.startsWith('reel-local-')) {
+      void supabase
+        .from('reels')
+        .update({ shares_count: nextShares })
+        .eq('id', reel.id);
+    }
   };
 
   const [editDetailsOpen, setEditDetailsOpen] = useState(false);
@@ -1403,14 +1732,6 @@ export function WaslHeaderBar({
     },
     { key: 'reels', label: 'الريلز', icon: <span>🎬</span> },
   ];
-
-  const filteredReels = reels.filter((r) => {
-    const q = reelFilterQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      r.author.toLowerCase().includes(q) || r.caption.toLowerCase().includes(q)
-    );
-  });
 
   const filteredNotifications = notifications.filter((n) => {
     const q = notifFilterQuery.trim().toLowerCase();
@@ -1990,25 +2311,14 @@ export function WaslHeaderBar({
                 <input
                   type="file"
                   accept="video/*"
+                  disabled={uploadingReel}
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
-                    if (!file) return;
-                    const videoUrl = URL.createObjectURL(file);
-                    const newReel: ReelEntry = {
-                      id: `reel-${Date.now()}`,
-                      author: effectiveName || 'مستخدم وِصل',
-                      authorAvatar: effectiveAvatar,
-                      caption: file.name.replace(/\.[^/.]+$/, ''),
-                      likes: 1,
-                      comments: 0,
-                      shares: 0,
-                      videoUrl,
-                    };
-                    setReels((prev) => [newReel, ...prev]);
-                    setReelNotice('تمت إضافة الفيديو إلى الريلز');
-                    window.setTimeout(() => setReelNotice(''), 2200);
                     e.target.value = '';
+                    if (file) {
+                      void handleUploadReelFile(file);
+                    }
                   }}
                 />
               </label>
@@ -2047,182 +2357,207 @@ export function WaslHeaderBar({
             </div>
           )}
 
-          <div className="divide-y divide-white/10">
-            {filteredReels.map((reel) => {
-              const isLiked = Boolean(likedReelIds[reel.id]);
-              const isFollowed = Boolean(followedReelAuthors[reel.author]);
-              const isExpanded = Boolean(expandedReelCaptions[reel.id]);
+          {loadingReels && filteredReels.length === 0 ? (
+            <div className="px-4 py-12 text-center text-xs text-slate-400">
+              جاري تحميل مقاطع الريلز...
+            </div>
+          ) : filteredReels.length === 0 ? (
+            <div className="px-4 py-12 text-center space-y-3 bg-[#090B10]">
+              <p className="text-sm font-extrabold text-white">لا توجد مقاطع ريلز منشورة بعد</p>
+              <p className="text-xs text-slate-400 max-w-xs mx-auto">
+                ارفع أول مقطع فيديو من جهازك ليظهر للجميع في ريلز وِصل.
+              </p>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#1877F2] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#166FE5]">
+                <Plus size={15} />
+                <span>{uploadingReel ? 'جاري الرفع...' : 'إضافة فيديو ريلز'}</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  disabled={uploadingReel}
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUploadReelFile(file);
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/10">
+              {filteredReels.map((reel) => {
+                const isLiked = Boolean(likedReelIds[reel.id]);
+                const isFollowed = Boolean(followedReelAuthors[reel.author]);
+                const isExpanded = Boolean(expandedReelCaptions[reel.id]);
+                const isPlaying = activePlayingReelId === reel.id;
+                const authorVerified = isVerifiedFounderId(reel.user_id);
 
-              return (
-                <article
-                  key={reel.id}
-                  className="relative min-h-[72vh] w-full bg-[#090B10] flex flex-col justify-between overflow-hidden"
-                >
-                  {reel.videoUrl ? (
+                return (
+                  <article
+                    key={reel.id}
+                    data-reel-id={reel.id}
+                    ref={(el) => {
+                      reelArticleRefsMap.current[reel.id] = el;
+                    }}
+                    onClick={() => focusAndPlayReel(reel.id)}
+                    className="relative min-h-[72vh] w-full bg-[#090B10] flex flex-col justify-between overflow-hidden"
+                  >
                     <video
+                      ref={(el) => {
+                        videoRefsMap.current[reel.id] = el;
+                      }}
                       src={reel.videoUrl}
                       controls
                       playsInline
+                      loop
                       preload="metadata"
+                      onPlay={() => {
+                        pauseAllOtherReels(reel.id);
+                        setActivePlayingReelId(reel.id);
+                      }}
+                      onPause={() => {
+                        setActivePlayingReelId((prev) => (prev === reel.id ? null : prev));
+                      }}
                       className="h-[68vh] w-full object-contain bg-black"
                     />
-                  ) : (
-                    <div className="h-[68vh] w-full bg-gradient-to-b from-[#131826] via-[#0B0E17] to-black flex flex-col items-center justify-center px-6 text-center gap-4">
-                      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/10 border border-white/15 text-white">
-                        <Video size={28} />
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-sm font-extrabold text-white">
-                          جاهز لعرض مقاطع الريلز العمودية
-                        </p>
-                        <p className="text-xs text-slate-400 max-w-xs">
-                          اضغط على أيقونة الكاميرا بالأعلى لرفع فيديو من جهازك وعرضه هنا مباشرة.
-                        </p>
-                      </div>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#1877F2] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#166FE5]">
-                        <Plus size={15} />
-                        <span>إضافة فيديو ريلز</span>
-                        <input
-                          type="file"
-                          accept="video/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (!file) return;
-                            const videoUrl = URL.createObjectURL(file);
-                            const newReel: ReelEntry = {
-                              id: `reel-${Date.now()}`,
-                              author: effectiveName || 'مستخدم وِصل',
-                              authorAvatar: effectiveAvatar,
-                              caption: file.name.replace(/\.[^/.]+$/, ''),
-                              likes: 1,
-                              comments: 0,
-                              shares: 0,
-                              videoUrl,
-                            };
-                            setReels((prev) => [newReel, ...prev]);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                    </div>
-                  )}
 
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black via-black/75 to-transparent" />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black via-black/75 to-transparent" />
 
-                  <div className="relative z-10 flex items-end justify-between gap-3 px-4 pb-4 pt-2">
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex items-center gap-2">
-                        {reel.authorAvatar ? (
-                          <img
-                            src={reel.authorAvatar}
-                            alt={reel.author}
-                            className="h-9 w-9 shrink-0 rounded-full object-cover border border-white/25"
+                    <div className="relative z-10 flex items-end justify-between gap-3 px-4 pb-4 pt-2">
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="flex items-center gap-2">
+                          {reel.authorAvatar ? (
+                            <img
+                              src={reel.authorAvatar}
+                              alt={reel.author}
+                              className="h-9 w-9 shrink-0 rounded-full object-cover border border-white/25"
+                            />
+                          ) : (
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-xs font-black text-white border border-white/25">
+                              {reel.author.slice(0, 1)}
+                            </div>
+                          )}
+
+                          <span className="inline-flex items-center gap-1 truncate text-sm font-extrabold text-white">
+                            <span className="truncate">{reel.author}</span>
+                            {authorVerified && <VerifiedBlueBadge size={14} />}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFollowReelAuthor(reel.author);
+                            }}
+                            className={`shrink-0 rounded-md px-2.5 py-0.5 text-xs font-bold border transition ${
+                              isFollowed
+                                ? 'border-white/30 bg-white/15 text-slate-200'
+                                : 'border-white/70 bg-transparent text-white hover:bg-white/10'
+                            }`}
+                          >
+                            {isFollowed ? 'متابَع' : 'متابعة'}
+                          </button>
+                        </div>
+
+                        <div className="flex items-end gap-1.5 text-xs leading-relaxed text-white/95">
+                          <p className={isExpanded ? '' : 'line-clamp-1 flex-1'}>
+                            {reel.caption}
+                          </p>
+                          {reel.caption.length > 28 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedReelCaptions((prev) => ({
+                                  ...prev,
+                                  [reel.id]: !prev[reel.id],
+                                }));
+                              }}
+                              className="shrink-0 font-bold text-white/80 hover:text-white"
+                            >
+                              {isExpanded ? 'أقل' : 'المزيد'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex flex-col items-center gap-3.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleLikeReel(reel)}
+                          className="flex flex-col items-center gap-1 text-white"
+                        >
+                          <ThumbsUp
+                            size={22}
+                            className={isLiked ? 'fill-[#4599FF] text-[#4599FF]' : 'text-white'}
                           />
-                        ) : (
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-xs font-black text-white border border-white/25">
-                            {reel.author.slice(0, 1)}
-                          </div>
-                        )}
-
-                        <span className="truncate text-sm font-extrabold text-white">
-                          {reel.author}
-                        </span>
+                          <span className="text-[11px] font-bold">
+                            {formatCompactCount(reel.likes)}
+                          </span>
+                        </button>
 
                         <button
                           type="button"
-                          onClick={() => toggleFollowReelAuthor(reel.author)}
-                          className={`shrink-0 rounded-md px-2.5 py-0.5 text-xs font-bold border transition ${
-                            isFollowed
-                              ? 'border-white/30 bg-white/15 text-slate-200'
-                              : 'border-white/70 bg-transparent text-white hover:bg-white/10'
-                          }`}
+                          onClick={() => {
+                            const nextComments = reel.comments + 1;
+                            setReels((prev) => {
+                              const next = prev.map((r) =>
+                                r.id === reel.id ? { ...r, comments: nextComments } : r
+                              );
+                              writeCachedReels(next);
+                              return next;
+                            });
+                            if (!reel.id.startsWith('reel-local-')) {
+                              void supabase
+                                .from('reels')
+                                .update({ comments_count: nextComments })
+                                .eq('id', reel.id);
+                            }
+                          }}
+                          className="flex flex-col items-center gap-1 text-white"
                         >
-                          {isFollowed ? 'متابَع' : 'متابعة'}
+                          <MessageCircle size={22} className="text-white" />
+                          <span className="text-[11px] font-bold">
+                            {formatCompactCount(reel.comments)}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleShareReel(reel)}
+                          className="flex flex-col items-center gap-1 text-white"
+                        >
+                          <Share2 size={22} className="text-white" />
+                          <span className="text-[11px] font-bold">
+                            {formatCompactCount(reel.shares)}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReelNotice(
+                              isPlaying ? `قيد التشغيل: ${reel.author}` : `مقطع من ${reel.author}`
+                            );
+                            window.setTimeout(() => setReelNotice(''), 1600);
+                          }}
+                          aria-label="المزيد من الخيارات"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
+                        >
+                          <MoreHorizontal size={20} />
                         </button>
                       </div>
-
-                      <div className="flex items-end gap-1.5 text-xs leading-relaxed text-white/95">
-                        <p className={isExpanded ? '' : 'line-clamp-1 flex-1'}>
-                          {reel.caption}
-                        </p>
-                        {reel.caption.length > 28 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedReelCaptions((prev) => ({
-                                ...prev,
-                                [reel.id]: !prev[reel.id],
-                              }))
-                            }
-                            className="shrink-0 font-bold text-white/80 hover:text-white"
-                          >
-                            {isExpanded ? 'أقل' : 'المزيد'}
-                          </button>
-                        )}
-                      </div>
                     </div>
-
-                    <div className="flex flex-col items-center gap-3.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => toggleLikeReel(reel.id)}
-                        className="flex flex-col items-center gap-1 text-white"
-                      >
-                        <ThumbsUp
-                          size={22}
-                          className={isLiked ? 'fill-[#4599FF] text-[#4599FF]' : 'text-white'}
-                        />
-                        <span className="text-[11px] font-bold">
-                          {formatCompactCount(reel.likes)}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReels((prev) =>
-                            prev.map((r) =>
-                              r.id === reel.id ? { ...r, comments: r.comments + 1 } : r
-                            )
-                          )
-                        }
-                        className="flex flex-col items-center gap-1 text-white"
-                      >
-                        <MessageCircle size={22} className="text-white" />
-                        <span className="text-[11px] font-bold">
-                          {formatCompactCount(reel.comments)}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleShareReel(reel)}
-                        className="flex flex-col items-center gap-1 text-white"
-                      >
-                        <Share2 size={22} className="text-white" />
-                        <span className="text-[11px] font-bold">
-                          {formatCompactCount(reel.shares)}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReelNotice(`مقطع من ${reel.author}`);
-                          window.setTimeout(() => setReelNotice(''), 1600);
-                        }}
-                        aria-label="المزيد من الخيارات"
-                        className="flex h-7 w-7 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
-                      >
-                        <MoreHorizontal size={20} />
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
