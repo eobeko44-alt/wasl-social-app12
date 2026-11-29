@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from '@/store/useAppStore';
 import { supabase } from '@/lib/supabase';
 import ChatList from './ChatList';
@@ -14,6 +14,27 @@ interface ActiveFriendPresence {
   id: string;
   name: string;
   avatar?: string;
+}
+
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
+
+function readSwitchedAccount(): { id?: string; name?: string; avatar?: string } | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function isSafeAvatarUrl(url?: string | null): boolean {
@@ -33,6 +54,11 @@ export default function ChatsTab() {
   const { openConversation } = store;
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
   const [activeUsers, setActiveUsers] = useState<ActiveFriendPresence[]>([]);
+  const [switchedAccount, setSwitchedAccount] = useState<{
+    id?: string;
+    name?: string;
+    avatar?: string;
+  } | null>(() => readSwitchedAccount());
 
   const handleBack = () => setMobileView('list');
 
@@ -61,22 +87,24 @@ export default function ChatsTab() {
   }, [openConversation]);
 
   const currentUserId: string | null =
-    store?.currentUser?.id ?? store?.user?.id ?? null;
+    switchedAccount?.id ?? store?.currentUser?.id ?? store?.user?.id ?? store?.profile?.id ?? null;
   const currentUserName: string =
+    switchedAccount?.name ??
     store?.currentUser?.name ??
     store?.currentUser?.full_name ??
     store?.user?.name ??
+    store?.profile?.name ??
     'أنت';
   const currentUserAvatar: string | undefined =
+    switchedAccount?.avatar ??
     store?.currentUser?.avatar ??
     store?.currentUser?.avatar_url ??
-    store?.user?.avatar;
+    store?.user?.avatar ??
+    store?.profile?.avatar;
 
-  useEffect(() => {
-    let cancelled = false;
-    const fiveMinutesAgoIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-
-    const loadActive = async () => {
+  const loadActive = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      const fiveMinutesAgoIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
       try {
         const { data, error } = await supabase
           .from('profiles')
@@ -85,9 +113,9 @@ export default function ChatsTab() {
           .order('last_seen', { ascending: false })
           .limit(20);
 
-        if (!cancelled && !error && Array.isArray(data)) {
+        if (!signal?.cancelled && !error && Array.isArray(data)) {
           const list: ActiveFriendPresence[] = data
-            .filter((row: any) => row?.id && row.id !== currentUserId)
+            .filter((row: any) => row?.id && String(row.id) !== String(currentUserId || ''))
             .map((row: any) => ({
               id: String(row.id),
               name:
@@ -101,15 +129,48 @@ export default function ChatsTab() {
       } catch {
         // تجاهل الخطأ لو العمود غير موجود بعد
       }
+    },
+    [currentUserId]
+  );
+
+  useEffect(() => {
+    const handleAccountSwitched = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        id?: string;
+        name?: string;
+        avatar?: string;
+      }>;
+      const nextDetail = customEvent?.detail;
+      if (nextDetail?.id || nextDetail?.name) {
+        setSwitchedAccount({
+          id: nextDetail.id ? String(nextDetail.id) : undefined,
+          name: nextDetail.name ? String(nextDetail.name).trim() : undefined,
+          avatar:
+            typeof nextDetail.avatar === 'string' && nextDetail.avatar.trim()
+              ? nextDetail.avatar.trim()
+              : undefined,
+        });
+      } else {
+        setSwitchedAccount(readSwitchedAccount());
+      }
+      setMobileView('list');
     };
 
-    void loadActive();
-    const interval = window.setInterval(() => void loadActive(), 45000);
+    window.addEventListener('wasl:account-switched', handleAccountSwitched);
     return () => {
-      cancelled = true;
+      window.removeEventListener('wasl:account-switched', handleAccountSwitched);
+    };
+  }, []);
+
+  useEffect(() => {
+    const signal = { cancelled: false };
+    void loadActive(signal);
+    const interval = window.setInterval(() => void loadActive(signal), 45000);
+    return () => {
+      signal.cancelled = true;
       window.clearInterval(interval);
     };
-  }, [currentUserId]);
+  }, [loadActive]);
 
   const storeConversations: any[] = Array.isArray(store?.conversations)
     ? store.conversations
