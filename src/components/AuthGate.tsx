@@ -16,6 +16,7 @@ interface SavedAccount {
 }
 
 const SAVED_ACCOUNTS_KEY = 'wasl_saved_accounts_v1';
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 const toPhoneAuthEmail = (p: string) => `${p.replace(/\D/g, '')}@wasl-phone.local`;
 
 let memoryAccounts: SavedAccount[] = [];
@@ -47,7 +48,9 @@ function loadSavedAccounts(): SavedAccount[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
         const cleaned: SavedAccount[] = parsed
-          .filter((item) => item && typeof item.id === 'string' && typeof item.identifier === 'string')
+          .filter(
+            (item) => item && typeof item.id === 'string' && typeof item.identifier === 'string'
+          )
           .map((item) => ({
             id: item.id,
             name: String(item.name || ''),
@@ -225,6 +228,28 @@ export default function AuthGate() {
       avatar: resolvedAvatar || '',
     });
 
+    try {
+      window.localStorage.setItem(
+        ACTIVE_SWITCHED_ACCOUNT_KEY,
+        JSON.stringify({
+          id: user.id,
+          name: resolvedName,
+          avatar: resolvedAvatar || undefined,
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('wasl:account-switched', {
+          detail: {
+            id: user.id,
+            name: resolvedName,
+            avatar: resolvedAvatar || undefined,
+          },
+        })
+      );
+    } catch {
+      // تجاهل
+    }
+
     if (link) {
       const existing = loadSavedAccounts().find(
         (item) =>
@@ -261,8 +286,26 @@ export default function AuthGate() {
       }
     });
 
+    const handleResetAuth = () => {
+      setErr(null);
+      setMsg(null);
+      setForgotOpen(false);
+      setIsSignUp(false);
+      setStep(1);
+      setName('');
+      setPhone('');
+      setEmail('');
+      setPassword('');
+      setShowPassword(false);
+      setSavedAccounts(loadSavedAccounts());
+      setShowLoginForm(true);
+    };
+
+    window.addEventListener('wasl-auth-reset', handleResetAuth);
+
     return () => {
       authListener.subscription.unsubscribe();
+      window.removeEventListener('wasl-auth-reset', handleResetAuth);
     };
   }, []);
 
@@ -559,7 +602,9 @@ export default function AuthGate() {
               type="button"
               onClick={() => setMode('phone')}
               className={`py-2 rounded-lg text-xs font-bold ${
-                mode === 'phone' ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white' : 'text-slate-400'
+                mode === 'phone'
+                  ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white'
+                  : 'text-slate-400'
               }`}
             >
               بالرقم
@@ -568,7 +613,9 @@ export default function AuthGate() {
               type="button"
               onClick={() => setMode('email')}
               className={`py-2 rounded-lg text-xs font-bold ${
-                mode === 'email' ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white' : 'text-slate-400'
+                mode === 'email'
+                  ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white'
+                  : 'text-slate-400'
               }`}
             >
               بالبريد
@@ -644,7 +691,9 @@ export default function AuthGate() {
                       type="button"
                       onClick={() => setMode('phone')}
                       className={`py-2 rounded-lg text-xs font-bold ${
-                        mode === 'phone' ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white' : 'text-slate-400'
+                        mode === 'phone'
+                          ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white'
+                          : 'text-slate-400'
                       }`}
                     >
                       بالرقم
@@ -653,7 +702,9 @@ export default function AuthGate() {
                       type="button"
                       onClick={() => setMode('email')}
                       className={`py-2 rounded-lg text-xs font-bold ${
-                        mode === 'email' ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white' : 'text-slate-400'
+                        mode === 'email'
+                          ? 'bg-gradient-to-l from-cyan-600 to-purple-600 text-white'
+                          : 'text-slate-400'
                       }`}
                     >
                       بالبريد
