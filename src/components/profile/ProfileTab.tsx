@@ -279,7 +279,7 @@ function readActiveSwitchedAccount(): SwitchedAccountPayload | null {
     if (!parsed?.id || !parsed?.name) return null;
     return {
       id: String(parsed.id),
-      name: String(parsed.name),
+      name: String(parsed.name).trim(),
       avatar:
         typeof parsed.avatar === 'string' && parsed.avatar.trim()
           ? parsed.avatar.trim()
@@ -515,6 +515,20 @@ export default function ProfileTab() {
     }, 2400);
   };
 
+  const syncStoreAccount = (nextId: string, nextName: string, nextAvatar?: string) => {
+    try {
+      if (typeof store.activateUser === 'function') {
+        store.activateUser({ id: nextId, name: nextName, avatar: nextAvatar || '' });
+      } else if (typeof store.setUser === 'function') {
+        store.setUser({ id: nextId, name: nextName, avatar: nextAvatar || '' });
+      } else if (typeof store.updateProfile === 'function') {
+        store.updateProfile({ id: nextId, name: nextName, avatar: nextAvatar || '' });
+      }
+    } catch {
+      // تجاهل
+    }
+  };
+
   useEffect(() => {
     const syncFriendsEvent = (e: Event) => {
       const ce = e as CustomEvent<Record<string, any>>;
@@ -581,11 +595,12 @@ export default function ProfileTab() {
     async function loadForSessionUser(
       uid: string | null,
       email?: string | null,
-      meta?: Record<string, any>
+      meta?: Record<string, any>,
+      explicitSwitchPayload?: SwitchedAccountPayload | null
     ) {
       if (!active) return;
 
-      const switched = readActiveSwitchedAccount();
+      const switched = explicitSwitchPayload ?? readActiveSwitchedAccount();
       const effectiveSessionUid = switched?.id || uid || '';
 
       if (!effectiveSessionUid) {
@@ -596,10 +611,7 @@ export default function ProfileTab() {
         return;
       }
 
-      if (currentUid && currentUid !== effectiveSessionUid) {
-        setHydratedUid('');
-      }
-
+      setHydratedUid('');
       setCurrentUid(effectiveSessionUid);
       setCurrentEmail(email || '');
 
@@ -627,20 +639,22 @@ export default function ProfileTab() {
         (typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : '') ||
         `مستخدم ${effectiveSessionUid.slice(0, 6)}`;
 
-      setDisplayName(initialName);
-
       const initialAvatar =
         (switched?.id === effectiveSessionUid && switched?.avatar ? switched.avatar : '') ||
         localSnap.avatarImage ||
         metaAvatar ||
         '';
-      setAvatarImage(initialAvatar);
 
       const initialCover =
         (switched?.id === effectiveSessionUid && switched?.cover ? switched.cover : '') ||
         localSnap.coverImage ||
         '';
+
+      resetLocalViewForNewUser(initialName, effectiveSessionUid, email);
+      setDisplayName(initialName);
+      setAvatarImage(initialAvatar);
       setCoverImage(initialCover);
+      syncStoreAccount(effectiveSessionUid, initialName, initialAvatar);
 
       setBio(
         (switched?.id === effectiveSessionUid && switched?.bio) ||
@@ -668,9 +682,18 @@ export default function ProfileTab() {
       const dbData = await loadFromIndexedDB(effectiveSessionUid);
       if (!active) return;
 
+      let resolvedName = initialName;
+      let resolvedAvatar = initialAvatar;
+
       if (dbData) {
-        if (dbData.name && !switched?.name) setDisplayName(dbData.name);
-        if (dbData.avatarImage && !switched?.avatar) setAvatarImage(dbData.avatarImage);
+        if (dbData.name && !switched?.name) {
+          resolvedName = dbData.name;
+          setDisplayName(dbData.name);
+        }
+        if (dbData.avatarImage && !switched?.avatar) {
+          resolvedAvatar = dbData.avatarImage;
+          setAvatarImage(dbData.avatarImage);
+        }
         if (dbData.coverImage && !switched?.cover) setCoverImage(dbData.coverImage);
         if (dbData.bio) setBio(String(dbData.bio));
         if (dbData.city) setCity(String(dbData.city));
@@ -702,13 +725,15 @@ export default function ProfileTab() {
 
         if (!active) return;
 
-        let resolvedName = initialName;
         if (remoteProfile) {
           if (typeof remoteProfile.full_name === 'string' && remoteProfile.full_name.trim()) {
             resolvedName = remoteProfile.full_name.trim();
             setDisplayName(resolvedName);
           }
-          if (remoteProfile.avatar_url) setAvatarImage(String(remoteProfile.avatar_url));
+          if (remoteProfile.avatar_url) {
+            resolvedAvatar = String(remoteProfile.avatar_url);
+            setAvatarImage(resolvedAvatar);
+          }
           if (remoteProfile.cover_url) setCoverImage(String(remoteProfile.cover_url));
           if (remoteProfile.bio) setBio(String(remoteProfile.bio));
           if (remoteProfile.city) setCity(String(remoteProfile.city));
@@ -716,6 +741,8 @@ export default function ProfileTab() {
           if (remoteProfile.birthday) setBirthday(String(remoteProfile.birthday));
           if (remoteProfile.education) setEducation(String(remoteProfile.education));
         }
+
+        syncStoreAccount(effectiveSessionUid, resolvedName, resolvedAvatar);
 
         const { data: supaPosts, error } = await supabase
           .from('posts')
@@ -802,10 +829,15 @@ export default function ProfileTab() {
 
       const { data: sessionRes } = await supabase.auth.getSession();
       const u = sessionRes?.session?.user;
-      void loadForSessionUser(detail.id, u?.email, {
-        full_name: detail.name,
-        avatar_url: detail.avatar,
-      });
+      void loadForSessionUser(
+        detail.id,
+        u?.email,
+        {
+          full_name: detail.name,
+          avatar_url: detail.avatar,
+        },
+        detail
+      );
       notifyUser(`تم التبديل إلى حساب ${detail.name}`);
     };
 
