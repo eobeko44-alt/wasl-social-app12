@@ -46,9 +46,30 @@ interface SharedState {
 
 const USER_KEY_PREFIX = 'wasl_user_';
 const ACTIVE_USER_KEY = 'wasl_active_user_id';
+const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 const STORE_SCHEMA_VERSION = 'v2_real_only';
 
 const storageKeyFor = (userId: string) => `${USER_KEY_PREFIX}${userId}_state_${STORE_SCHEMA_VERSION}`;
+
+function readSwitchedAccountFromStorage(): { id?: string; name?: string; avatar?: string } | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(ACTIVE_SWITCHED_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : undefined,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined,
+      avatar:
+        typeof parsed.avatar === 'string' && parsed.avatar.trim()
+          ? parsed.avatar.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function createEmptyProfile(): User {
   const base = clone(currentUser);
@@ -72,6 +93,7 @@ function createInitialState(): SharedState {
 let activeUserId: string | null = null;
 let state: SharedState = createInitialState();
 const stateListeners = new Set<() => void>();
+let accountSwitchListenerAttached = false;
 
 function emit() {
   stateListeners.forEach((fn) => fn());
@@ -79,6 +101,7 @@ function emit() {
 
 function subscribeState(listener: () => void) {
   stateListeners.add(listener);
+  attachAccountSwitchListener();
   return () => {
     stateListeners.delete(listener);
   };
@@ -178,7 +201,7 @@ function updateState(updater: (s: SharedState) => Partial<SharedState>) {
 }
 
 /* =====================================================================
- *  واجهات التحكم بالحساب (تُستدعى من AuthGate)
+ *  واجهات التحكم بالحساب (تُستدعى من AuthGate أو تبديل الحساب)
  * ===================================================================== */
 
 export function activateUser(userId: string | null | undefined, seed?: Partial<User>) {
@@ -186,30 +209,85 @@ export function activateUser(userId: string | null | undefined, seed?: Partial<U
     deactivateUser();
     return;
   }
-  if (activeUserId === userId) return;
 
-  wipeUserStorage(userId);
+  const switched = readSwitchedAccountFromStorage();
+  const effectiveName =
+    (seed?.name && String(seed.name).trim()) ||
+    (switched?.id === userId && switched?.name) ||
+    '';
+  const effectiveAvatar =
+    (seed?.avatar && isSafeImageUrl(seed.avatar) ? String(seed.avatar).trim() : '') ||
+    (switched?.id === userId && switched?.avatar && isSafeImageUrl(switched.avatar)
+      ? switched.avatar
+      : '');
 
-  const persisted = loadPersistedState(userId);
-  if (persisted) {
-    state = persisted;
-  } else {
+  const isSameUser = activeUserId === userId;
+
+  if (!isSameUser) {
+    wipeUserStorage(userId);
+    const persisted = loadPersistedState(userId);
     const fresh = createInitialState();
-    const safeSeedAvatar = isSafeImageUrl(seed?.avatar) ? seed?.avatar : '';
+    state = persisted
+      ? {
+          ...persisted,
+          profile: {
+            ...persisted.profile,
+            id: userId,
+            ...(effectiveName ? { name: effectiveName } : {}),
+            ...(effectiveAvatar ? { avatar: effectiveAvatar } : {}),
+          },
+        }
+      : {
+          ...fresh,
+          profile: {
+            ...fresh.profile,
+            ...(seed ?? {}),
+            id: userId,
+            ...(effectiveName ? { name: effectiveName } : {}),
+            avatar: effectiveAvatar || (isSafeImageUrl(seed?.avatar) ? String(seed?.avatar) : ''),
+          },
+        };
+    activeUserId = userId;
+  } else {
     state = {
-      ...fresh,
+      ...state,
       profile: {
-        ...fresh.profile,
+        ...state.profile,
         ...(seed ?? {}),
         id: userId,
-        avatar: safeSeedAvatar ?? fresh.profile.avatar,
+        ...(effectiveName ? { name: effectiveName } : {}),
+        ...(effectiveAvatar ? { avatar: effectiveAvatar } : {}),
       },
     };
   }
 
-  activeUserId = userId;
   persistState();
   emit();
+}
+
+function attachAccountSwitchListener() {
+  if (accountSwitchListenerAttached || typeof window === 'undefined') return;
+  accountSwitchListenerAttached = true;
+
+  window.addEventListener('wasl:account-switched', (event: Event) => {
+    const customEvent = event as CustomEvent<{
+      id?: string;
+      name?: string;
+      avatar?: string;
+    }>;
+    const detail = customEvent?.detail || readSwitchedAccountFromStorage();
+    if (!detail?.id) return;
+
+    const cleanHandle = detail.name
+      ? `@${detail.name.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'user'}`
+      : undefined;
+
+    activateUser(detail.id, {
+      ...(detail.name ? { name: detail.name } : {}),
+      ...(cleanHandle ? { username: cleanHandle } : {}),
+      ...(detail.avatar ? { avatar: detail.avatar } : {}),
+    });
+  });
 }
 
 export function deactivateUser() {
@@ -548,6 +626,7 @@ export function useAppStore() {
   const [darkMode, setDarkMode] = useState<boolean>(sharedDarkMode);
 
   useEffect(() => {
+    attachAccountSwitchListener();
     applyThemeToDocument(sharedDarkMode);
     setDarkMode(sharedDarkMode);
     themeListeners.add(setDarkMode);
