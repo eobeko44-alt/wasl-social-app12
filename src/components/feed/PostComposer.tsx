@@ -14,8 +14,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { supabase } from '@/lib/supabase';
+import { uploadImageToImgBB } from '@/services/postsService';
 
-const MEDIA_BUCKET = 'wasl-media';
 const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 
 interface PostComposerProps {
@@ -188,24 +188,19 @@ export default function PostComposer({
     e.target.value = '';
   };
 
-  const uploadToWaslMedia = async (file: File, fallbackUrl: string): Promise<string> => {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = switchedAccount?.id || authData?.user?.id || 'guest';
-      const ext = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '');
-      const path = `posts/${uid}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext || 'jpg'}`;
-
-      const { error } = await supabase.storage
-        .from(MEDIA_BUCKET)
-        .upload(path, file, { upsert: false });
-
-      if (error) return fallbackUrl;
-
-      const { data: publicData } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path);
-      return publicData?.publicUrl || fallbackUrl;
-    } catch {
-      return fallbackUrl;
+  const resolveMediaUrlForPost = async (
+    file: File | null,
+    previewOrUrl: string
+  ): Promise<string | undefined> => {
+    const trimmed = previewOrUrl.trim();
+    if (file) {
+      try {
+        return await uploadImageToImgBB(file, 'wasl-media');
+      } catch {
+        return trimmed && !trimmed.startsWith('data:') ? trimmed : undefined;
+      }
     }
+    return trimmed && !trimmed.startsWith('data:') ? trimmed : undefined;
   };
 
   const buildFinalContent = (): string => {
@@ -237,10 +232,7 @@ export default function PostComposer({
     setNotice('');
 
     try {
-      let finalMediaUrl = rawMedia || undefined;
-      if (selectedFile && rawMedia) {
-        finalMediaUrl = await uploadToWaslMedia(selectedFile, rawMedia);
-      }
+      const finalMediaUrl = await resolveMediaUrlForPost(selectedFile, rawMedia);
 
       if (createPost) {
         createPost(finalContent, finalMediaUrl);
