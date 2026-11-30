@@ -3,6 +3,7 @@ import { Heart, MessageCircle, Send } from 'lucide-react';
 import type { Post } from '@/types';
 import { useAppStore } from '@/store/useAppStore';
 import { Avatar } from '@/components/UserCard';
+import { OptimizedMediaView } from '@/components/OptimizedMediaView';
 
 const ACTIVE_SWITCHED_ACCOUNT_KEY = 'wasl_active_switched_account_v1';
 
@@ -136,7 +137,9 @@ export default function PostCard({ post }: { post: Post }) {
 
   const isOnline = Boolean(p.author?.isOnline);
   const bodyText = p.text ?? p.content ?? '';
-  const imageSrc = p.imageUrl || p.image;
+  const imageSrc = String(p.image_url || p.imageUrl || p.image || '').trim();
+  const mediaKind =
+    p.media_type === 'video' || p.kind === 'video' ? 'video' : 'image';
   const comments = Array.isArray(p.comments) ? p.comments : [];
   const likesCount = Number(p.likes ?? 0);
   const likedByMe = Boolean(p.likedByMe);
@@ -181,13 +184,14 @@ export default function PostCard({ post }: { post: Post }) {
       )}
 
       {imageSrc && (
-        <img
-          src={imageSrc}
-          alt=""
-          loading="lazy"
-          className="max-h-96 w-full border-y border-slate-800 bg-slate-950 object-cover"
-          onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')}
-        />
+        <div className="border-y border-slate-800 bg-slate-950">
+          <OptimizedMediaView
+            mediaUrl={imageSrc}
+            mediaType={mediaKind}
+            alt={bodyText || `منشور ${authorName}`}
+            className="max-h-96 w-full object-cover"
+          />
+        </div>
       )}
 
       <div className="flex items-center gap-2 px-4 py-2.5">
